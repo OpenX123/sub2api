@@ -41,7 +41,7 @@ func TestHandleFailoverExhausted_AnthropicClientErrorStreamStartedKeepsOriginalM
 	assert.Contains(t, w.Body.String(), `"message":"Overloaded"`)
 }
 
-func TestHandleFailoverExhausted_AnthropicAuthErrorStillWrapped(t *testing.T) {
+func TestHandleFailoverExhausted_AnthropicAuthErrorPassthrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -51,6 +51,18 @@ func TestHandleFailoverExhausted_AnthropicAuthErrorStillWrapped(t *testing.T) {
 	h := &GatewayHandler{}
 	h.handleFailoverExhausted(c, &service.UpstreamFailoverError{StatusCode: http.StatusUnauthorized, ResponseBody: body}, service.PlatformAnthropic, false)
 
-	assert.Equal(t, http.StatusBadGateway, w.Code)
-	assert.NotContains(t, w.Body.String(), "revoked")
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Equal(t, string(body), w.Body.String())
+}
+
+func TestHandleFailoverExhausted_AnthropicPlain503(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	body := []byte("service temporarily unavailable")
+	(&GatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
+		StatusCode: http.StatusServiceUnavailable, ResponseBody: body,
+	}, service.PlatformAnthropic, false)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Equal(t, string(body), w.Body.String())
 }

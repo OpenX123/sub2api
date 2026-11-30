@@ -13,11 +13,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"github.com/tidwall/gjson"
 )
 
-// count_tokens 的上游客户端类错误（未知字段、未知 beta 等）必须原样透传 Anthropic 原文，
-// 账号级错误（实名、401/403）仍包装成泛化文案。两条转发路径都要覆盖。
 func TestForwardCountTokens_ClientErrorPassthrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -26,15 +23,13 @@ func TestForwardCountTokens_ClientErrorPassthrough(t *testing.T) {
 	unauthorized := `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}`
 
 	tests := []struct {
-		name        string
-		status      int
-		body        string
-		wantRaw     bool
-		wantMessage string
+		name   string
+		status int
+		body   string
 	}{
-		{name: "unknown field passes through", status: 400, body: unknownField, wantRaw: true},
-		{name: "identity verification stays wrapped", status: 400, body: kyc, wantMessage: "Upstream request failed"},
-		{name: "401 stays wrapped", status: 401, body: unauthorized, wantMessage: "Upstream request failed"},
+		{name: "unknown field passes through", status: 400, body: unknownField},
+		{name: "identity verification passes through", status: 400, body: kyc},
+		{name: "401 passes through", status: 401, body: unauthorized},
 	}
 
 	for _, passthrough := range []bool{true, false} {
@@ -85,11 +80,7 @@ func TestForwardCountTokens_ClientErrorPassthrough(t *testing.T) {
 				err := svc.ForwardCountTokens(context.Background(), c, account, parsed)
 				require.Error(t, err)
 				require.Equal(t, tt.status, rec.Code)
-				if tt.wantRaw {
-					require.JSONEq(t, tt.body, rec.Body.String())
-					return
-				}
-				require.Equal(t, tt.wantMessage, gjson.Get(rec.Body.String(), "error.message").String())
+				require.Equal(t, tt.body, rec.Body.String())
 			})
 		}
 	}

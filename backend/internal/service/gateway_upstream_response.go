@@ -463,10 +463,8 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		return nil, fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, summary)
 	}
 
-	// Anthropic 上游由客户端请求导致的错误：状态码与 body 原样透传，不再包装。
-	if resp.StatusCode != http.StatusBadRequest && account.Platform == PlatformAnthropic &&
-		IsClientPassthroughUpstreamError(resp.StatusCode, body) {
-		writeClientPassthroughUpstreamError(c, resp.StatusCode, body)
+	if account.Platform == PlatformAnthropic && !(account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, body)) {
+		WriteAnthropicUpstreamError(c, resp.StatusCode, body, gatewaySSEStarted(c))
 		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -647,9 +645,8 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 		return nil, fmt.Errorf("upstream error: %d (retries exhausted, passthrough rule matched) message=%s", resp.StatusCode, summary)
 	}
 
-	// Anthropic 上游由客户端请求导致的错误：重试耗尽后同样原样透传。
-	if account.Platform == PlatformAnthropic && IsClientPassthroughUpstreamError(resp.StatusCode, respBody) {
-		writeClientPassthroughUpstreamError(c, resp.StatusCode, respBody)
+	if account.Platform == PlatformAnthropic {
+		WriteAnthropicUpstreamError(c, resp.StatusCode, respBody, gatewaySSEStarted(c))
 		return nil, fmt.Errorf("upstream error: %d (retries exhausted) message=%s", resp.StatusCode, upstreamMsg)
 	}
 

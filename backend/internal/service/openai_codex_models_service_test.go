@@ -3401,8 +3401,8 @@ func TestFetchCodexModelsManifestAPIKeyUpstreamError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for upstream 429, got nil")
 	}
-	if infraerrors.Code(err) != http.StatusBadGateway {
-		t.Errorf("error status: got %d, want %d", infraerrors.Code(err), http.StatusBadGateway)
+	if infraerrors.Code(err) != http.StatusTooManyRequests {
+		t.Errorf("error status: got %d, want %d", infraerrors.Code(err), http.StatusTooManyRequests)
 	}
 	if infraerrors.Reason(err) != "OPENAI_CODEX_MODELS_UPSTREAM_FAILED" {
 		t.Errorf("error reason: got %q", infraerrors.Reason(err))

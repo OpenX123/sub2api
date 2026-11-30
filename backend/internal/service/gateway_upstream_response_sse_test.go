@@ -20,7 +20,6 @@ func TestGatewayUpstreamErrorAfterKeepalive(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	const rejected = `{"type":"error","error":{"type":"invalid_request_error","message":"Invalid schema for field messages"}}`
-	// 缺少 error.type，不满足本仓库的客户端类错误透传条件，走通用包装映射。
 	const untyped = `{"error":{"message":"Invalid schema for field messages"}}`
 	tests := []struct {
 		name       string
@@ -34,16 +33,17 @@ func TestGatewayUpstreamErrorAfterKeepalive(t *testing.T) {
 	}{
 		{"bad request", 400, rejected, false, false, 400, "invalid_request_error", "Invalid schema for field messages"},
 		{"upstream error type", 400, `{"error":{"type":"request_too_large","message":"Request is too large"}}`, false, false, 400, "request_too_large", "Request is too large"},
-		{"detail bad request", 400, `{"detail":"Request rejected"}`, false, false, 400, "invalid_request_error", "Request rejected"},
-		{"empty bad request", 400, "", false, false, 400, "invalid_request_error", "Upstream rejected the request"},
-		{"HTML bad request", 400, "<html>upstream error</html>", false, false, 400, "invalid_request_error", "Upstream rejected the request"},
-		{"sanitized bad request", 400, `{"error":{"message":"invalid endpoint https://example.test/?key=synthetic&access_token=synthetic"}}`, false, false, 400, "invalid_request_error", "invalid endpoint https://example.test/?key=***&access_token=***"},
-		{"authentication", 401, rejected, false, false, 502, "upstream_error", "Upstream authentication failed, please contact administrator"},
-		{"forbidden", 403, rejected, false, false, 502, "upstream_error", "Upstream access forbidden, please contact administrator"},
-		{"rate limit", 429, untyped, false, false, 429, "rate_limit_error", "Upstream rate limit exceeded, please retry later"},
-		{"overloaded", 529, untyped, false, false, 503, "overloaded_error", "Upstream service overloaded, please retry later"},
-		{"server error", 500, untyped, false, false, 502, "upstream_error", "Upstream service temporarily unavailable"},
-		{"default mapping", 422, untyped, false, false, 502, "upstream_error", "Upstream request failed"},
+		{"detail bad request", 400, `{"detail":"Request rejected"}`, false, false, 400, "upstream_error", "Request rejected"},
+		{"empty bad request", 400, "", false, false, 400, "upstream_error", "Bad Request"},
+		{"HTML bad request", 400, "<html>upstream error</html>", false, false, 400, "upstream_error", "<html>upstream error</html>"},
+		{"sanitized bad request", 400, `{"error":{"message":"invalid endpoint https://example.test/?key=synthetic&access_token=synthetic"}}`, false, false, 400, "upstream_error", "invalid endpoint https://example.test/?key=***&access_token=***"},
+		{"authentication", 401, rejected, false, false, 401, "invalid_request_error", "Invalid schema for field messages"},
+		{"forbidden", 403, rejected, false, false, 403, "invalid_request_error", "Invalid schema for field messages"},
+		{"rate limit", 429, untyped, false, false, 429, "upstream_error", "Invalid schema for field messages"},
+		{"overloaded", 529, untyped, false, false, 529, "upstream_error", "Invalid schema for field messages"},
+		{"plain 503", 503, "temporarily unavailable", false, false, 503, "upstream_error", "temporarily unavailable"},
+		{"server error", 500, untyped, false, false, 500, "upstream_error", "Invalid schema for field messages"},
+		{"default mapping", 422, untyped, false, false, 422, "upstream_error", "Invalid schema for field messages"},
 		// 本仓库：带 error.type/message 的 Anthropic 错误体按客户端类错误原样透传（SSE 已开始时转为 error 帧）。
 		{"client passthrough rate limit", 429, rejected, false, false, 429, "invalid_request_error", "Invalid schema for field messages"},
 		{"client passthrough overloaded", 529, rejected, false, false, 529, "invalid_request_error", "Invalid schema for field messages"},
@@ -52,7 +52,7 @@ func TestGatewayUpstreamErrorAfterKeepalive(t *testing.T) {
 		{"client passthrough retries exhausted", 422, rejected, true, false, 422, "invalid_request_error", "Invalid schema for field messages"},
 		{"passthrough rule", 422, rejected, false, true, 418, "upstream_error", "Mapped error\nwith a quoted \"message\""},
 		{"bad request rule", 400, rejected, false, true, 418, "upstream_error", "Mapped error\nwith a quoted \"message\""},
-		{"retries exhausted", 422, untyped, true, false, 502, "upstream_error", "Upstream request failed after retries"},
+		{"retries exhausted", 422, untyped, true, false, 422, "upstream_error", "Invalid schema for field messages"},
 		{"retries exhausted rule", 422, rejected, true, true, 418, "upstream_error", "Mapped error\nwith a quoted \"message\""},
 	}
 	states := []struct {
@@ -125,10 +125,11 @@ func TestGatewayUpstreamErrorAfterKeepalive(t *testing.T) {
 				} else {
 					require.NotContains(t, rec.Body.String(), "event: error")
 					require.Empty(t, GetOpsStreamErrors(c))
-					rawPassthrough := tt.status == 400 && !tt.exhausted ||
-						tt.status != 400 && IsClientPassthroughUpstreamError(tt.status, []byte(tt.body))
-					if rawPassthrough && !tt.rule {
-						require.Equal(t, state.prefix+tt.body, rec.Body.String(), "unstarted responses retain raw HTTP 400 passthrough")
+					if !tt.rule {
+						require.Equal(t, state.prefix+tt.body, rec.Body.String(), "retain raw HTTP error body")
+						if state.prefix == "" && tt.status == 503 {
+							require.Equal(t, "text/plain; charset=utf-8", rec.Result().Header.Get("Content-Type"))
+						}
 					} else {
 						var payload gatewayKeepaliveErrorPayload
 						require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &payload))

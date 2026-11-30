@@ -86,6 +86,7 @@ func TestOrdinaryPinnedModelsFailureAndEmptyPolicies(t *testing.T) {
 	}{
 		{name: "partial failure", accountIDs: []int64{2, 3}, bodies: map[int64]string{2: `{"data":[{"id":"ok"}]}`}, statuses: map[int64]int{3: 503}, wantStatus: 200, wantIDs: []string{"ok"}},
 		{name: "all failed", accountIDs: []int64{2, 3}, statuses: map[int64]int{2: 429, 3: 504}, wantStatus: 502},
+		{name: "all rate limited", accountIDs: []int64{2, 3}, statuses: map[int64]int{2: 429, 3: 429}, wantStatus: 429},
 		{name: "missing members", accountIDs: []int64{99}, wantStatus: 503},
 		{name: "empty config", wantStatus: 503},
 		{name: "fallback from missing members", accountIDs: []int64{99}, fallback: true, wantStatus: 200, wantIDs: []string{"from-scheduler"}},

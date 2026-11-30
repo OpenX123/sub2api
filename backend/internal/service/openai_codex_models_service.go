@@ -2014,8 +2014,12 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 		if message == "" {
 			message = resp.Status
 		}
+		clientStatus := http.StatusBadGateway
+		if resp.StatusCode == http.StatusTooManyRequests {
+			clientStatus = http.StatusTooManyRequests
+		}
 		return nil, &codexModelsManifestUpstreamError{
-			err:        infraerrors.Newf(http.StatusBadGateway, "OPENAI_CODEX_MODELS_UPSTREAM_FAILED", "codex models manifest upstream error %d: %s", resp.StatusCode, message),
+			err:        infraerrors.Newf(clientStatus, "OPENAI_CODEX_MODELS_UPSTREAM_FAILED", "codex models manifest upstream error %d: %s", resp.StatusCode, message),
 			statusCode: resp.StatusCode,
 			headers:    resp.Header.Clone(),
 			body:       body,

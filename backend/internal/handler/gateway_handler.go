@@ -31,7 +31,6 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -1946,7 +1945,7 @@ func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotT
 func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, platform string, streamStarted bool) {
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
-	if service.IsOpenAISilentRefusalErrorBody(responseBody) {
+	if platform != service.PlatformAnthropic && service.IsOpenAISilentRefusalErrorBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage(), streamStarted)
 		return
@@ -1980,15 +1979,8 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 	upstreamMsg := service.ExtractUpstreamErrorMessage(responseBody)
 	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
 
-	// Anthropic 上游由客户端请求导致的错误：原样透传给客户端，不再包装。
-	// 流已开始时状态码已固化为 200，只能以 SSE error 帧回传原始 type 与 message。
-	if platform == service.PlatformAnthropic && service.IsClientPassthroughUpstreamError(statusCode, responseBody) {
-		if !streamStarted {
-			c.Data(statusCode, "application/json", responseBody)
-			return
-		}
-		errType := gjson.GetBytes(responseBody, "error.type").String()
-		h.handleStreamingAwareError(c, statusCode, errType, upstreamMsg, true)
+	if platform == service.PlatformAnthropic && statusCode >= 400 && statusCode <= 599 {
+		service.WriteAnthropicUpstreamError(c, statusCode, responseBody, streamStarted)
 		return
 	}
 

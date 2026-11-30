@@ -339,7 +339,7 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 			logger.LegacyPrintf("service.gateway",
 				"[count_tokens] Upstream does not support count_tokens (404), returning 404: account=%d name=%s msg=%s",
 				account.ID, account.Name, truncateString(upstreamMsg, 512))
-			s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is not supported by upstream")
+			s.writeCountTokensUpstreamError(c, account, resp.StatusCode, respBody)
 			return nil
 		}
 
@@ -639,12 +639,9 @@ func sanitizeCountTokensRequestBody(body []byte) []byte {
 	return out
 }
 
-// writeCountTokensUpstreamError 写回 count_tokens 上游错误：客户端请求导致的错误（未知字段、
-// 未知 beta、参数非法、限流、过载等）原样透传 Anthropic 状态码与 body，与 /v1/messages 一致；
-// 账号级错误（401/403、实名、余额、组织停用等）仍包装成泛化文案，避免暴露上游账号状态。
 func (s *GatewayService) writeCountTokensUpstreamError(c *gin.Context, account *Account, statusCode int, respBody []byte) {
-	if account != nil && account.Platform == PlatformAnthropic && IsClientPassthroughUpstreamError(statusCode, respBody) {
-		c.Data(statusCode, "application/json", respBody)
+	if account != nil && account.Platform == PlatformAnthropic {
+		WriteAnthropicUpstreamError(c, statusCode, respBody, false)
 		return
 	}
 	errMsg := "Upstream request failed"
