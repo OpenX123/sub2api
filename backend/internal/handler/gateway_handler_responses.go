@@ -413,6 +413,10 @@ func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code
 func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastErr *service.UpstreamFailoverError, streamStarted bool) {
 	if lastErr != nil {
 		copyFailoverRetryAfter(c, lastErr.ResponseHeaders)
+		if lastErr.AnthropicHTTPError && !streamStarted && !c.Writer.Written() {
+			service.WriteAnthropicUpstreamError(c, lastErr.StatusCode, lastErr.ResponseBody, false)
+			return
+		}
 	}
 	statusCode := http.StatusBadGateway
 	if lastErr != nil && lastErr.StatusCode > 0 {

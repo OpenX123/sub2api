@@ -46,22 +46,19 @@ func TestIsClientPassthroughUpstreamError(t *testing.T) {
 
 func TestGatewayHandleErrorResponse_AnthropicClientErrorPassthroughRaw(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-
-	svc := &GatewayService{}
-	respBody := []byte(`{"type":"error","error":{"type":"not_found_error","message":"model: claude-zz"},"request_id":"req_1"}`)
-	resp := &http.Response{
-		StatusCode: http.StatusNotFound,
-		Body:       io.NopCloser(bytes.NewReader(respBody)),
-		Header:     http.Header{},
+	for _, status := range []int{400, 404, 429, 503} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			body := []byte(`{"type":"error","error":{"message":"original"},"request_id":"req_1"}`)
+			resp := &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{}}
+			account := &Account{ID: 21, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+			_, err := (&GatewayService{}).handleErrorResponse(context.Background(), resp, c, account)
+			require.Error(t, err)
+			require.Equal(t, status, rec.Code)
+			require.Equal(t, body, rec.Body.Bytes())
+		})
 	}
-	account := &Account{ID: 21, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
-
-	_, err := svc.handleErrorResponse(context.Background(), resp, c, account)
-	require.Error(t, err)
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-	assert.Equal(t, string(respBody), rec.Body.String())
 }
 
 func TestGatewayHandleRetryExhaustedError_AnthropicClientErrorPassthroughRaw(t *testing.T) {

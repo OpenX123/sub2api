@@ -428,6 +428,10 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 	}
 	if lastErr != nil {
 		copyFailoverRetryAfter(c, lastErr.ResponseHeaders)
+		if lastErr.AnthropicHTTPError && !streamStarted && !c.Writer.Written() {
+			service.WriteAnthropicUpstreamError(c, lastErr.StatusCode, lastErr.ResponseBody, false)
+			return
+		}
 	}
 	if lastErr != nil && lastErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(lastErr)

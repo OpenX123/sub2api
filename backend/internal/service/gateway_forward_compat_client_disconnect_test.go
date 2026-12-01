@@ -829,3 +829,39 @@ func TestHandleResponsesStreamingResponse_ClientDisconnectDrainsUpstreamUsage(t 
 	require.Equal(t, 4, result.Usage.CacheCreationInputTokens)
 	require.NotNil(t, result.FirstTokenMs)
 }
+
+func TestAnthropicCompatRawHTTPError(t *testing.T) {
+	for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
+		for _, status := range []int{400, 429, 503} {
+			t.Run(path+"/"+http.StatusText(status), func(t *testing.T) {
+				const upstream = `{"type":"error","error":{"message":"original"},"request_id":"req_test"}`
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				request := `{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}`
+				if path == "/v1/responses" {
+					request = `{"model":"claude-opus-5-5","input":"hi"}`
+				}
+				c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(request))
+				resp := &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(upstream))}
+				svc := &GatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: &anthropicHTTPUpstreamRecorder{resp: resp}}
+				account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test"}}
+				forward := svc.ForwardAsResponses
+				if path == "/v1/chat/completions" {
+					forward = svc.ForwardAsChatCompletions
+				}
+				_, err := forward(context.Background(), c, account, []byte(request), nil)
+				require.Error(t, err)
+				if status == 400 {
+					require.Equal(t, status, rec.Code)
+					require.Equal(t, upstream, rec.Body.String())
+				} else {
+					var failure *UpstreamFailoverError
+					require.ErrorAs(t, err, &failure)
+					require.True(t, failure.AnthropicHTTPError)
+					require.Equal(t, status, failure.StatusCode)
+					require.Equal(t, upstream, string(failure.ResponseBody))
+				}
+			})
+		}
+	}
+}

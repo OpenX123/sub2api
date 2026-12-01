@@ -44,6 +44,10 @@ func IsClientPassthroughUpstreamError(statusCode int, body []byte) bool {
 	return true
 }
 
+func preserveAnthropicHTTPError(account *Account, status int) bool {
+	return account.Platform == PlatformAnthropic && (status == http.StatusBadRequest || status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable)
+}
+
 // WriteAnthropicUpstreamError preserves the terminal upstream HTTP error. After
 // a streaming response has started, deliver the error in an Anthropic SSE frame.
 func WriteAnthropicUpstreamError(c *gin.Context, status int, body []byte, streamStarted bool) {

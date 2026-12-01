@@ -66,3 +66,17 @@ func TestHandleFailoverExhausted_AnthropicPlain503(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 	require.Equal(t, string(body), w.Body.String())
 }
+
+func TestAnthropicCompatFailoverReturnsOriginalHTTPError(t *testing.T) {
+	h := &GatewayHandler{}
+	for _, handle := range []func(*gin.Context, *service.UpstreamFailoverError, bool){h.handleResponsesFailoverExhausted, h.handleCCFailoverExhausted} {
+		for _, status := range []int{400, 429, 503} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			body := []byte(`{"type":"error","error":{"message":"original"},"request_id":"req_test"}`)
+			handle(c, &service.UpstreamFailoverError{AnthropicHTTPError: true, StatusCode: status, ResponseBody: body}, false)
+			require.Equal(t, status, w.Code)
+			require.Equal(t, body, w.Body.Bytes())
+		}
+	}
+}
