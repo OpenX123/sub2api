@@ -74,9 +74,17 @@ func TestAnthropicCompatFailoverReturnsOriginalHTTPError(t *testing.T) {
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			body := []byte(`{"type":"error","error":{"message":"original"},"request_id":"req_test"}`)
-			handle(c, &service.UpstreamFailoverError{AnthropicHTTPError: true, StatusCode: status, ResponseBody: body}, false)
+			handle(c, &service.UpstreamFailoverError{
+				AnthropicHTTPError: true,
+				StatusCode:         status,
+				ResponseBody:       body,
+				ResponseHeaders:    http.Header{"Retry-After": {"7"}},
+			}, false)
 			require.Equal(t, status, w.Code)
 			require.Equal(t, body, w.Body.Bytes())
+			if status == http.StatusTooManyRequests {
+				require.Equal(t, "7", w.Header().Get("Retry-After"))
+			}
 		}
 	}
 }

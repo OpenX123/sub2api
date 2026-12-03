@@ -238,6 +238,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError) {
+			return
+		}
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 
 		// 4. Acquire account concurrency slot
@@ -427,8 +430,8 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 		return
 	}
 	if lastErr != nil {
-		copyFailoverRetryAfter(c, lastErr.ResponseHeaders)
-		if lastErr.AnthropicHTTPError && !streamStarted && !c.Writer.Written() {
+		applyRateLimitRetryAfter(c, lastErr, h.cfg)
+		if lastErr.AnthropicHTTPError && !c.Writer.Written() {
 			service.WriteAnthropicUpstreamError(c, lastErr.StatusCode, lastErr.ResponseBody, false)
 			return
 		}

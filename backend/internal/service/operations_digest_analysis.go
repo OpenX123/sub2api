@@ -173,7 +173,7 @@ func (s *OpsService) digestModelRequest(ctx context.Context, a *Account, card *f
 	} else {
 		req.Header.Set("Authorization", "Bearer "+a.GetCNAPIKey())
 	}
-	a.ApplyHeaderOverrides(req.Header)
+	a.ApplyHeaderOverrides(req.Context(), req.Header)
 	return req, nil
 }
 

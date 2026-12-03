@@ -75,12 +75,17 @@ func TestContentModerationStatsCountsBlockedAudit(t *testing.T) {
 	store := &fakeModerationStatsStore{}
 	svc.SetStatsStore(store)
 
+	started := time.Now()
 	decision, err := svc.Check(context.Background(), ContentModerationCheckInput{UserID: 7, Protocol: ContentModerationProtocolOpenAIChat, Body: moderationChatBody("bad prompt")})
 
 	require.NoError(t, err)
 	require.True(t, decision.Blocked)
 	require.Equal(t, ContentModerationDailyStats{Audits: 1, UpstreamCalls: 1, Flagged: 1, Blocked: 1}, store.snapshot())
-	require.Equal(t, []string{ContentModerationStatsDay(time.Now())}, store.days)
+	require.NotEmpty(t, store.days)
+	days := []string{ContentModerationStatsDay(started), ContentModerationStatsDay(time.Now())}
+	for _, day := range store.days {
+		require.Contains(t, days, day)
+	}
 }
 
 func TestContentModerationStatsCountsKeywordBlock(t *testing.T) {
