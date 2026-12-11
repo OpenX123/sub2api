@@ -349,6 +349,53 @@ describe('BulkEditAccountModal', () => {
     expect(wrapper.find('#bulk-edit-openai-ws-mode-enabled').exists()).toBe(false)
   })
 
+  it('Anthropic OAuth/SetupToken 批量编辑可开启缓存 TTL 强制替换', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['anthropic'],
+      selectedTypes: ['oauth', 'setup-token']
+    })
+
+    await wrapper.get('#bulk-edit-cache-ttl-override-enabled').setValue(true)
+    await wrapper.get('[data-testid="bulk-edit-cache-ttl-override-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="bulk-edit-cache-ttl-override-target"]').setValue('1h')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        cache_ttl_override_enabled: true,
+        cache_ttl_override_target: '1h'
+      }
+    })
+  })
+
+  it('缓存 TTL 强制替换批量关闭时显式提交 false', async () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['anthropic'],
+      selectedTypes: ['oauth']
+    })
+
+    await wrapper.get('#bulk-edit-cache-ttl-override-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        cache_ttl_override_enabled: false,
+        cache_ttl_override_target: '5m'
+      }
+    })
+  })
+
+  it('缓存 TTL 强制替换不对 Anthropic API Key 展示', () => {
+    const wrapper = mountModal({
+      selectedPlatforms: ['anthropic'],
+      selectedTypes: ['apikey']
+    })
+
+    expect(wrapper.find('#bulk-edit-cache-ttl-override-enabled').exists()).toBe(false)
+  })
+
   it('OpenAI OAuth 批量编辑应提交 codex_cli_only 字段', async () => {
     const wrapper = mountModal({
       selectedPlatforms: ['openai'],
