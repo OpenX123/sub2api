@@ -78,14 +78,15 @@ func TestForwardAnthropicDiagnosticHeaders(t *testing.T) {
 	}
 }
 
-func TestAnthropicDiagnosticHeadersBeforeStreamFailover(t *testing.T) {
+func forwardAnthropicEmptyStream(t *testing.T, body io.ReadCloser) (http.Header, error) {
+	t.Helper()
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(`{"model":"claude-sonnet-4-6","stream":true,"messages":[{"role":"user","content":"hi"}]}`)), PlatformAnthropic)
 	require.NoError(t, err)
 	account := &Account{ID: 402, Platform: PlatformAnthropic, Type: AccountTypeSetupToken, Credentials: map[string]any{"access_token": "tok"}, Concurrency: 1, Status: StatusActive, Schedulable: true}
-	resp := &http.Response{StatusCode: 200, Body: &streamReadCloser{err: io.ErrUnexpectedEOF}, Header: http.Header{"Request-Id": {"first"}, "Anthropic-Ratelimit-Test": {"first"}}}
+	resp := &http.Response{StatusCode: 200, Body: body, Header: http.Header{"Request-Id": {"first"}, "Anthropic-Ratelimit-Test": {"first"}}}
 	svc := &GatewayService{
 		cfg:                  &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
 		responseHeaderFilter: responseheaders.CompileHeaderFilter(config.ResponseHeaderConfig{Enabled: true, AdditionalAllowed: []string{"request-id"}}),
@@ -93,10 +94,25 @@ func TestAnthropicDiagnosticHeadersBeforeStreamFailover(t *testing.T) {
 		rateLimitService:     &RateLimitService{}, deferredService: &DeferredService{},
 	}
 	_, err = svc.Forward(context.Background(), c, account, parsed)
+	require.False(t, c.Writer.Written())
+	return rec.Header(), err
+}
+
+func TestAnthropicDiagnosticHeadersBeforeStreamFailover(t *testing.T) {
+	headers, err := forwardAnthropicEmptyStream(t, &streamReadCloser{err: io.ErrUnexpectedEOF})
 	var failover *UpstreamFailoverError
 	require.ErrorAs(t, err, &failover)
-	require.False(t, c.Writer.Written())
-	require.Empty(t, rec.Header().Values("Request-Id"))
-	require.Empty(t, rec.Header().Values("Anthropic-Ratelimit-Test"))
+	require.Empty(t, headers.Values("Request-Id"))
+	require.Empty(t, headers.Values("Anthropic-Ratelimit-Test"))
 	require.Equal(t, "first", failover.ResponseHeaders.Get("Request-Id"))
+}
+
+func TestAnthropicDiagnosticHeadersOnEmptyStream(t *testing.T) {
+	headers, err := forwardAnthropicEmptyStream(t, http.NoBody)
+	require.ErrorContains(t, err, "missing terminal event")
+	var failover *UpstreamFailoverError
+	require.NotErrorAs(t, err, &failover)
+	require.Equal(t, []string{"first"}, headers.Values("Request-Id"))
+	require.Equal(t, []string{"first"}, headers.Values("Anthropic-Ratelimit-Test"))
+	require.Empty(t, headers.Values("Content-Type"))
 }

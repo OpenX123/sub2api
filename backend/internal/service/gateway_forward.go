@@ -875,6 +875,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			if errors.As(err, &sseErr) {
 				return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, reqModel, c.Writer.Size() != writerSizeBeforeStream)
 			}
+			// 首帧前正常 EOF 等最终错误由 handler 写出，重试时保留空白响应头。
+			var failover *UpstreamFailoverError
+			if !c.Writer.Written() && !errors.As(err, &failover) {
+				s.writeNativeAnthropicDiagnostics(c, account, resp)
+			}
 			// 流中断（缺失 terminal 事件、读错误、数据间隔超时等）时保留已观测到的
 			// usage 与错误一起返回，handler 在错误处理完成后照常提交 usage 记录。
 			if partial := partialStreamUsageResult(c, resp, streamResult, originalModel, mappedModel, startTime, err); partial != nil {
