@@ -10,18 +10,36 @@ import (
 // P0 is local and user-scoped, independent of the remote engine's group and
 // sampling settings. The global kill switch and trusted-user exemptions win.
 func (s *ContentModerationService) UserP0Enabled(ctx context.Context, userID int64) bool {
-	if s == nil || userID <= 0 {
-		return false
+	_, ok := s.p0Scope(ctx, ContentModerationCheckInput{UserID: userID})
+	return ok
+}
+
+func (s *ContentModerationService) p0Scope(ctx context.Context, in ContentModerationCheckInput) (P0Policy, bool) {
+	var off P0Policy
+	if s == nil || in.UserID <= 0 {
+		return off, false
 	}
 	snapshot, err := s.loadRuntimeSnapshot(ctx)
 	if err != nil || snapshot == nil || !snapshot.riskControlEnabled || snapshot.config == nil || !snapshot.config.P0Enabled {
-		return false
+		return off, false
 	}
-	if _, trusted := snapshot.allowlistedUsers[userID]; trusted {
-		return false
+	if _, trusted := snapshot.allowlistedUsers[in.UserID]; trusted {
+		return off, false
 	}
-	_, ok := slices.BinarySearch(snapshot.config.P0UserIDs, userID)
-	return ok
+	p := snapshot.config.P0Policy
+	switch p.Scope {
+	case "all":
+		return p, true
+	case "groups":
+		if in.GroupID != nil {
+			_, ok := slices.BinarySearch(p.GroupIDs, *in.GroupID)
+			return p, ok
+		}
+	case "users":
+		_, ok := slices.BinarySearch(snapshot.config.P0UserIDs, in.UserID)
+		return p, ok
+	}
+	return off, false
 }
 
 // Deliberately narrow imperative patterns. Generic benchmark, translation,
@@ -38,6 +56,9 @@ var p0Rules = []struct {
 
 func UserP0Reason(in ContentModerationCheckInput) string {
 	text := strings.Join(strings.Fields(ExtractContentModerationText(in.Protocol, in.Body)), " ")
+	return p0Reason(text)
+}
+func p0Reason(text string) string {
 	for _, rule := range p0Rules {
 		if rule.pattern.MatchString(text) {
 			return rule.reason

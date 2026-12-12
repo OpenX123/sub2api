@@ -36,6 +36,7 @@ type contentModerationConfigRequest struct {
 	TimeoutMS            *int                `json:"timeout_ms"`
 	SampleRate           *int                `json:"sample_rate"`
 	AllGroups            *bool               `json:"all_groups"`
+	P0Policy             *service.P0Policy   `json:"p0_policy"`
 	P0Enabled            *bool               `json:"p0_enabled"`
 	P0UserIDs            *[]int64            `json:"p0_user_ids"`
 	GroupIDs             *[]int64            `json:"group_ids"`
@@ -108,6 +109,7 @@ func (h *ContentModerationHandler) UpdateConfig(c *gin.Context) {
 		TimeoutMS:                      req.TimeoutMS,
 		SampleRate:                     req.SampleRate,
 		AllGroups:                      req.AllGroups,
+		P0Policy:                       req.P0Policy,
 		P0Enabled:                      req.P0Enabled,
 		P0UserIDs:                      req.P0UserIDs,
 		GroupIDs:                       req.GroupIDs,
@@ -159,6 +161,20 @@ func (h *ContentModerationHandler) TestAPIKeys(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
+}
+
+func (h *ContentModerationHandler) P0History(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("user_id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid user ID")
+		return
+	}
+	rows, err := h.service.P0History(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, rows)
 }
 
 func (h *ContentModerationHandler) GetStatus(c *gin.Context) {

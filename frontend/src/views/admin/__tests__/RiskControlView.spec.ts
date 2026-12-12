@@ -33,6 +33,7 @@ const {
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     riskControl: {
+      getP0History: vi.fn().mockResolvedValue([]),
       getConfig,
       updateConfig,
       searchAccounts,
@@ -306,10 +307,16 @@ describe('admin RiskControlView', () => {
     await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
     expect(showError).toHaveBeenCalledWith('admin.riskControl.p0Invalid')
     expect(updateConfig).not.toHaveBeenCalled()
+    expect((wrapper.get('[data-test="p0-mode"]').element as HTMLSelectElement).value).toBe('observe')
     await wrapper.get('[data-test="p0-users"]').setValue('42, 42，55')
+    await wrapper.get('[data-test="p0-mode"]').setValue('block')
+    await wrapper.get('[data-test="p1-threshold"]').setValue('90')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    expect(updateConfig).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="p1-threshold"]').setValue('55')
     await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
     await flushPromises()
-    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ p0_enabled: true, p0_user_ids: [42, 55] }))
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ p0_enabled: true, p0_user_ids: [42, 55], p0_policy: expect.objectContaining({ mode: 'block', p1: 55 }) }))
     wrapper.unmount()
   })
 

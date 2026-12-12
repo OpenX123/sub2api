@@ -152,6 +152,7 @@ type ContentModerationConfig struct {
 	TimeoutMS            int                          `json:"timeout_ms"`
 	SampleRate           int                          `json:"sample_rate"`
 	AllGroups            bool                         `json:"all_groups"`
+	P0Policy             P0Policy                     `json:"p0_policy"`
 	P0Enabled            bool                         `json:"p0_enabled"`
 	P0UserIDs            []int64                      `json:"p0_user_ids"`
 	GroupIDs             []int64                      `json:"group_ids"`
@@ -195,6 +196,7 @@ type ContentModerationConfigView struct {
 	TimeoutMS                      int                                     `json:"timeout_ms"`
 	SampleRate                     int                                     `json:"sample_rate"`
 	AllGroups                      bool                                    `json:"all_groups"`
+	P0Policy                       P0Policy                                `json:"p0_policy"`
 	P0Enabled                      bool                                    `json:"p0_enabled"`
 	P0UserIDs                      []int64                                 `json:"p0_user_ids"`
 	GroupIDs                       []int64                                 `json:"group_ids"`
@@ -296,6 +298,7 @@ type UpdateContentModerationConfigInput struct {
 	TimeoutMS                      *int                          `json:"timeout_ms"`
 	SampleRate                     *int                          `json:"sample_rate"`
 	AllGroups                      *bool                         `json:"all_groups"`
+	P0Policy                       *P0Policy                     `json:"p0_policy"`
 	P0Enabled                      *bool                         `json:"p0_enabled"`
 	P0UserIDs                      *[]int64                      `json:"p0_user_ids"`
 	GroupIDs                       *[]int64                      `json:"group_ids"`
@@ -762,6 +765,13 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 	if input.AllGroups != nil {
 		cfg.AllGroups = *input.AllGroups
 	}
+	if input.P0Policy != nil {
+		cfg.P0Policy = *input.P0Policy
+		if err := cfg.P0Policy.validate(); err != nil {
+			return nil, err
+		}
+		cfg.P0Policy.GroupIDs = normalizeInt64IDs(cfg.P0Policy.GroupIDs)
+	}
 	if input.P0Enabled != nil {
 		cfg.P0Enabled = *input.P0Enabled
 	}
@@ -773,7 +783,7 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 		}
 		cfg.P0UserIDs = normalizeInt64IDs(*input.P0UserIDs)
 	}
-	if len(cfg.P0UserIDs) > 1000 || (cfg.P0Enabled && len(cfg.P0UserIDs) == 0) {
+	if len(cfg.P0UserIDs) > 1000 || (cfg.P0Enabled && cfg.P0Policy.Scope == "users" && len(cfg.P0UserIDs) == 0) {
 		return nil, infraerrors.BadRequest("INVALID_P0_SCOPE", "P0 风控开启时需指定用户，最多 1000 人")
 	}
 	if input.GroupIDs != nil {
@@ -2452,6 +2462,7 @@ func (s *ContentModerationService) siteName(ctx context.Context) string {
 
 func defaultContentModerationConfig() *ContentModerationConfig {
 	return &ContentModerationConfig{
+		P0Policy:             DefaultP0Policy(),
 		Enabled:              false,
 		Mode:                 ContentModerationModePreBlock,
 		BaseURL:              defaultContentModerationBaseURL,
@@ -2495,6 +2506,7 @@ func cloneContentModerationConfig(cfg *ContentModerationConfig) *ContentModerati
 	}
 	clone.ProxyID = cloneInt64Ptr(cfg.ProxyID)
 	clone.APIKeys = append([]string(nil), cfg.APIKeys...)
+	clone.P0Policy.GroupIDs = append([]int64{}, cfg.P0Policy.GroupIDs...)
 	clone.P0UserIDs = append([]int64(nil), cfg.P0UserIDs...)
 	clone.GroupIDs = append([]int64(nil), cfg.GroupIDs...)
 	clone.ExcludedAccountIDs = append([]int64(nil), cfg.ExcludedAccountIDs...)
@@ -2508,6 +2520,10 @@ func cloneContentModerationConfig(cfg *ContentModerationConfig) *ContentModerati
 }
 
 func (cfg *ContentModerationConfig) normalize() {
+	if cfg.P0Policy.Scope == "" {
+		cfg.P0Policy = DefaultP0Policy()
+	}
+	cfg.P0Policy.GroupIDs = normalizeInt64IDs(cfg.P0Policy.GroupIDs)
 	cfg.Engine = moderationEngine(cfg.Engine)
 	if cfg.APIKey != "" {
 		cfg.APIKeys = normalizeModerationAPIKeys(append(cfg.APIKeys, cfg.APIKey))
@@ -2824,6 +2840,7 @@ func (s *ContentModerationService) configView(cfg *ContentModerationConfig) *Con
 		TimeoutMS:                      cfg.TimeoutMS,
 		SampleRate:                     cfg.SampleRate,
 		AllGroups:                      cfg.AllGroups,
+		P0Policy:                       cfg.P0Policy,
 		P0Enabled:                      cfg.P0Enabled,
 		P0UserIDs:                      append([]int64{}, cfg.P0UserIDs...),
 		GroupIDs:                       append([]int64(nil), cfg.GroupIDs...),

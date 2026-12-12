@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -11,7 +12,8 @@ import (
 const contentModerationFlaggedHashSetKey = "content_moderation:flagged_hashes"
 
 type contentModerationHashCache struct {
-	rdb *redis.Client
+	rdb   *redis.Client
+	p0Key atomic.Value
 }
 
 func NewContentModerationHashCache(rdb *redis.Client) service.ContentModerationHashCache {

@@ -18,7 +18,7 @@ import (
 func TestUserP0Gateway(t *testing.T) {
 	repo := &contentModerationHandlerSettingRepo{values: map[string]string{
 		service.SettingKeyRiskControlEnabled:      "true",
-		service.SettingKeyContentModerationConfig: `{"enabled":false,"p0_enabled":true,"p0_user_ids":[42]}`,
+		service.SettingKeyContentModerationConfig: `{"enabled":false,"p0_policy":{"mode":"block","scope":"users"},"p0_enabled":true,"p0_user_ids":[42]}`,
 	}}
 	svc := service.NewContentModerationService(repo, &contentModerationHandlerTestRepo{}, nil, nil, nil, nil, nil, nil)
 	t.Cleanup(svc.Stop)

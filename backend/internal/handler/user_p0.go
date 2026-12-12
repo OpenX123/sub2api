@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/sha256"
 	"log/slog"
 	"net/http"
@@ -67,14 +68,19 @@ func (t *p0Tracker) record(key p0Fingerprint, now time.Time) {
 
 func recordP0Retry(c *gin.Context) {
 	if v, ok := c.Get(p0RetryKey); ok {
-		if key, ok := v.(p0Fingerprint); ok {
+		if usage, ok := v.(service.P0Usage); ok {
+			ctx, cancel := context.WithTimeout(context.Background(), 75*time.Millisecond)
+			defer cancel()
+			_ = usage.Store.P0Retry(ctx, usage.Sample)
+		} else if key, ok := v.(p0Fingerprint); ok {
 			p0Retries.record(key, time.Now())
 		}
 	}
 }
 
 func checkUserP0(c *gin.Context, svc *service.ContentModerationService, in service.ContentModerationCheckInput, isHTTP bool) *securityaudit.Decision {
-	if !svc.UserP0Enabled(c.Request.Context(), in.UserID) {
+	result := svc.EvaluateP0(c.Request.Context(), in, c.Request.UserAgent(), isHTTP)
+	if !result.Enabled {
 		return nil
 	}
 	deny := func(reason string, status int, code, msg string) *securityaudit.Decision {
@@ -82,8 +88,24 @@ func checkUserP0(c *gin.Context, svc *service.ContentModerationService, in servi
 		return &securityaudit.Decision{Kind: securityaudit.DecisionBlock, HTTPStatus: status, ErrorCode: code, ClientMessage: msg,
 			Legacy: &securityaudit.LegacyDecision{Blocked: true, StatusCode: status, ErrorCode: code, Message: msg, Action: "p0_block"}}
 	}
-	if reason := service.UserP0Reason(in); reason != "" {
-		return deny(reason, http.StatusForbidden, "content_policy_violation", "Request blocked by content policy.")
+	switch result.Event.Action {
+	case "block":
+		return deny(result.Event.Reason, http.StatusForbidden, "content_policy_violation", "Request blocked by content policy.")
+	case "limit":
+		c.Header("Retry-After", strconv.FormatInt(max(1, result.Event.Stats.Cooldown), 10))
+		return deny(result.Event.Reason, http.StatusTooManyRequests, "rate_limit_error", "Request temporarily limited.")
+	}
+	if result.Usage.Store != nil {
+		if isHTTP {
+			c.Request = c.Request.WithContext(result.Usage.Bind(c.Request.Context()))
+			if result.Usage.Sample.Body != "" && !result.ObserveOnly {
+				c.Set(p0RetryKey, result.Usage)
+			}
+		}
+		return nil
+	}
+	if result.ObserveOnly {
+		return nil
 	}
 	if isHTTP && len(in.Body) > 0 {
 		key := p0Fingerprint{in.UserID, sha256.Sum256([]byte(in.Endpoint)), sha256.Sum256([]byte(in.Model)), sha256.Sum256(in.Body)}
