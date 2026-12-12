@@ -47,6 +47,9 @@ export interface ContentModerationConfig {
   sample_rate: number
   all_groups: boolean
   group_ids: number[]
+  p0_policy?: P0Policy
+  p0_enabled?: boolean
+  p0_user_ids?: number[]
   excluded_account_ids: number[]
   excluded_accounts: ContentModerationExcludedAccount[]
   record_non_hits: boolean
@@ -134,6 +137,9 @@ export interface UpdateContentModerationConfig {
   sample_rate?: number
   all_groups?: boolean
   group_ids?: number[]
+  p0_policy?: P0Policy
+  p0_enabled?: boolean
+  p0_user_ids?: number[]
   excluded_account_ids?: number[]
   record_non_hits?: boolean
   thresholds?: Record<string, number>
@@ -340,7 +346,49 @@ export async function clearFlaggedHashes(): Promise<ClearFlaggedHashesResponse> 
   return data
 }
 
+export interface P0Policy {
+  scope: 'users' | 'groups' | 'all'
+  group_ids: number[]
+  mode: 'observe' | 'block' | 'limit'
+  p0: number
+  p1: number
+  p2: number
+  template: boolean
+  cache: boolean
+  workflow: boolean
+  output: boolean
+  history: boolean
+  intent: boolean
+  feishu: boolean
+}
+
+export interface P0Event {
+  time: number
+  user_id: number
+  api_key_id: number
+  level: string
+  action: string
+  reason: string
+  score: number
+  points: Record<string, number>
+  stats: {
+    counts: number[]
+    Repeats: number
+    Eligible: number
+    Zero: number
+    Linked: number
+    Models: number
+    Output: number
+  }
+}
+
+export async function getP0History(userID: number): Promise<P0Event[]> {
+  const { data } = await apiClient.get<P0Event[]>(`/admin/risk-control/users/${userID}/p0`)
+  return data
+}
+
 export const riskControlAPI = {
+  getP0History,
   getConfig,
   updateConfig,
   searchAccounts,

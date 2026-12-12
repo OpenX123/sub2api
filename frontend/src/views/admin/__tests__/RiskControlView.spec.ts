@@ -33,6 +33,7 @@ const {
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     riskControl: {
+      getP0History: vi.fn().mockResolvedValue([]),
       getConfig,
       updateConfig,
       searchAccounts,
@@ -294,6 +295,28 @@ describe('admin RiskControlView', () => {
     expect(wrapper.get('[data-test="audit-key-statuses"]').text()).toContain('admin.riskControl.apiKeyHealthEmpty')
     expect(wrapper.get('[data-test="audit-key-statuses"]').text()).not.toContain('********oa01')
     expect(updateConfig).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('validates the P0 scope and saves deduplicated user IDs', async () => {
+    const wrapper = mount(RiskControlView, { global: { stubs: { AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true } } })
+    await flushPromises()
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    await findButtonByText(wrapper, 'admin.riskControl.tabs.scope').trigger('click')
+    await wrapper.get('[data-test="p0-toggle"]').trigger('click')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    expect(showError).toHaveBeenCalledWith('admin.riskControl.p0Invalid')
+    expect(updateConfig).not.toHaveBeenCalled()
+    expect((wrapper.get('[data-test="p0-mode"]').element as HTMLSelectElement).value).toBe('observe')
+    await wrapper.get('[data-test="p0-users"]').setValue('42, 42，55')
+    await wrapper.get('[data-test="p0-mode"]').setValue('block')
+    await wrapper.get('[data-test="p1-threshold"]').setValue('90')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    expect(updateConfig).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="p1-threshold"]').setValue('55')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ p0_enabled: true, p0_user_ids: [42, 55], p0_policy: expect.objectContaining({ mode: 'block', p1: 55 }) }))
     wrapper.unmount()
   })
 
