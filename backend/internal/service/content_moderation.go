@@ -152,6 +152,8 @@ type ContentModerationConfig struct {
 	TimeoutMS            int                          `json:"timeout_ms"`
 	SampleRate           int                          `json:"sample_rate"`
 	AllGroups            bool                         `json:"all_groups"`
+	P0Enabled            bool                         `json:"p0_enabled"`
+	P0UserIDs            []int64                      `json:"p0_user_ids"`
 	GroupIDs             []int64                      `json:"group_ids"`
 	ExcludedAccountIDs   []int64                      `json:"excluded_account_ids,omitempty"`
 	RecordNonHits        bool                         `json:"record_non_hits"`
@@ -193,6 +195,8 @@ type ContentModerationConfigView struct {
 	TimeoutMS                      int                                     `json:"timeout_ms"`
 	SampleRate                     int                                     `json:"sample_rate"`
 	AllGroups                      bool                                    `json:"all_groups"`
+	P0Enabled                      bool                                    `json:"p0_enabled"`
+	P0UserIDs                      []int64                                 `json:"p0_user_ids"`
 	GroupIDs                       []int64                                 `json:"group_ids"`
 	ExcludedAccountIDs             []int64                                 `json:"excluded_account_ids"`
 	ExcludedAccounts               []ContentModerationExcludedAccount      `json:"excluded_accounts"`
@@ -292,6 +296,8 @@ type UpdateContentModerationConfigInput struct {
 	TimeoutMS                      *int                          `json:"timeout_ms"`
 	SampleRate                     *int                          `json:"sample_rate"`
 	AllGroups                      *bool                         `json:"all_groups"`
+	P0Enabled                      *bool                         `json:"p0_enabled"`
+	P0UserIDs                      *[]int64                      `json:"p0_user_ids"`
 	GroupIDs                       *[]int64                      `json:"group_ids"`
 	ExcludedAccountIDs             *[]int64                      `json:"excluded_account_ids"`
 	RecordNonHits                  *bool                         `json:"record_non_hits"`
@@ -755,6 +761,20 @@ func (s *ContentModerationService) UpdateConfig(ctx context.Context, input Updat
 	}
 	if input.AllGroups != nil {
 		cfg.AllGroups = *input.AllGroups
+	}
+	if input.P0Enabled != nil {
+		cfg.P0Enabled = *input.P0Enabled
+	}
+	if input.P0UserIDs != nil {
+		for _, id := range *input.P0UserIDs {
+			if id <= 0 || id > 9007199254740991 {
+				return nil, infraerrors.BadRequest("INVALID_P0_USER", "P0 用户 ID 必须是正的安全整数")
+			}
+		}
+		cfg.P0UserIDs = normalizeInt64IDs(*input.P0UserIDs)
+	}
+	if len(cfg.P0UserIDs) > 1000 || (cfg.P0Enabled && len(cfg.P0UserIDs) == 0) {
+		return nil, infraerrors.BadRequest("INVALID_P0_SCOPE", "P0 风控开启时需指定用户，最多 1000 人")
 	}
 	if input.GroupIDs != nil {
 		cfg.GroupIDs = normalizeInt64IDs(*input.GroupIDs)
@@ -2475,6 +2495,7 @@ func cloneContentModerationConfig(cfg *ContentModerationConfig) *ContentModerati
 	}
 	clone.ProxyID = cloneInt64Ptr(cfg.ProxyID)
 	clone.APIKeys = append([]string(nil), cfg.APIKeys...)
+	clone.P0UserIDs = append([]int64(nil), cfg.P0UserIDs...)
 	clone.GroupIDs = append([]int64(nil), cfg.GroupIDs...)
 	clone.ExcludedAccountIDs = append([]int64(nil), cfg.ExcludedAccountIDs...)
 	clone.BlockedKeywords = append([]string(nil), cfg.BlockedKeywords...)
@@ -2563,6 +2584,7 @@ func (cfg *ContentModerationConfig) normalize() {
 	if cfg.NonHitRetentionDays > maxContentModerationNonHitRetentionDays {
 		cfg.NonHitRetentionDays = maxContentModerationNonHitRetentionDays
 	}
+	cfg.P0UserIDs = normalizeInt64IDs(cfg.P0UserIDs)
 	cfg.GroupIDs = normalizeInt64IDs(cfg.GroupIDs)
 	cfg.ExcludedAccountIDs = normalizeExcludedAccountIDs(cfg.ExcludedAccountIDs)
 	cfg.Thresholds = mergeContentModerationThresholds(ContentModerationDefaultThresholds(), cfg.Thresholds)
@@ -2802,6 +2824,8 @@ func (s *ContentModerationService) configView(cfg *ContentModerationConfig) *Con
 		TimeoutMS:                      cfg.TimeoutMS,
 		SampleRate:                     cfg.SampleRate,
 		AllGroups:                      cfg.AllGroups,
+		P0Enabled:                      cfg.P0Enabled,
+		P0UserIDs:                      append([]int64{}, cfg.P0UserIDs...),
 		GroupIDs:                       append([]int64(nil), cfg.GroupIDs...),
 		ExcludedAccountIDs:             append([]int64(nil), cfg.ExcludedAccountIDs...),
 		ExcludedAccounts:               []ContentModerationExcludedAccount{},

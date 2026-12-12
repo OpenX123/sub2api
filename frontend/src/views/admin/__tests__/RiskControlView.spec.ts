@@ -297,6 +297,22 @@ describe('admin RiskControlView', () => {
     wrapper.unmount()
   })
 
+  it('validates the P0 scope and saves deduplicated user IDs', async () => {
+    const wrapper = mount(RiskControlView, { global: { stubs: { AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true } } })
+    await flushPromises()
+    await findButtonByText(wrapper, 'admin.riskControl.openSettings').trigger('click')
+    await findButtonByText(wrapper, 'admin.riskControl.tabs.scope').trigger('click')
+    await wrapper.get('[data-test="p0-toggle"]').trigger('click')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    expect(showError).toHaveBeenCalledWith('admin.riskControl.p0Invalid')
+    expect(updateConfig).not.toHaveBeenCalled()
+    await wrapper.get('[data-test="p0-users"]').setValue('42, 42，55')
+    await findButtonByText(wrapper, 'admin.riskControl.saveConfig').trigger('click')
+    await flushPromises()
+    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ p0_enabled: true, p0_user_ids: [42, 55] }))
+    wrapper.unmount()
+  })
+
   it('preserves both engine drafts and saves thresholds independently', async () => {
     const wrapper = mount(RiskControlView, { global: { stubs: { AppLayout: AppLayoutStub, BaseDialog: BaseDialogStub, Icon: true, Select: true, Toggle: true, Pagination: true, ModelWhitelistSelector: ModelWhitelistSelectorStub, ProxySelector: true } } })
     await flushPromises()

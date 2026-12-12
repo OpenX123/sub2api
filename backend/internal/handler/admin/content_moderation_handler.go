@@ -36,6 +36,8 @@ type contentModerationConfigRequest struct {
 	TimeoutMS            *int                `json:"timeout_ms"`
 	SampleRate           *int                `json:"sample_rate"`
 	AllGroups            *bool               `json:"all_groups"`
+	P0Enabled            *bool               `json:"p0_enabled"`
+	P0UserIDs            *[]int64            `json:"p0_user_ids"`
 	GroupIDs             *[]int64            `json:"group_ids"`
 	ExcludedAccountIDs   *[]int64            `json:"excluded_account_ids"`
 	RecordNonHits        *bool               `json:"record_non_hits"`
@@ -106,6 +108,8 @@ func (h *ContentModerationHandler) UpdateConfig(c *gin.Context) {
 		TimeoutMS:                      req.TimeoutMS,
 		SampleRate:                     req.SampleRate,
 		AllGroups:                      req.AllGroups,
+		P0Enabled:                      req.P0Enabled,
+		P0UserIDs:                      req.P0UserIDs,
 		GroupIDs:                       req.GroupIDs,
 		ExcludedAccountIDs:             req.ExcludedAccountIDs,
 		RecordNonHits:                  req.RecordNonHits,

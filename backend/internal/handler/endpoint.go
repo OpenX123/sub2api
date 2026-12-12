@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"net/http"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -290,6 +291,9 @@ func InboundEndpointMiddleware() gin.HandlerFunc {
 		}
 		c.Set(ctxKeyInboundEndpoint, NormalizeInboundEndpoint(path))
 		c.Next()
+		if c.Writer.Status() == http.StatusTooManyRequests {
+			recordP0Retry(c)
+		}
 	}
 }
 

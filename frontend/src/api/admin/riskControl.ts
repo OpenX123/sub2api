@@ -47,6 +47,8 @@ export interface ContentModerationConfig {
   sample_rate: number
   all_groups: boolean
   group_ids: number[]
+  p0_enabled?: boolean
+  p0_user_ids?: number[]
   excluded_account_ids: number[]
   excluded_accounts: ContentModerationExcludedAccount[]
   record_non_hits: boolean
@@ -134,6 +136,8 @@ export interface UpdateContentModerationConfig {
   sample_rate?: number
   all_groups?: boolean
   group_ids?: number[]
+  p0_enabled?: boolean
+  p0_user_ids?: number[]
   excluded_account_ids?: number[]
   record_non_hits?: boolean
   thresholds?: Record<string, number>

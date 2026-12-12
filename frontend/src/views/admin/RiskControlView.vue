@@ -747,6 +747,7 @@
           </div>
 
           <div v-else-if="activeSettingsTab === 'scope'" class="space-y-5">
+            <UserP0Settings v-model:enabled="configForm.p0_enabled" v-model:ids="configForm.p0_ids" />
             <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div>
                 <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{ t('admin.riskControl.groupScope') }}</h3>
@@ -1187,6 +1188,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import Select from '@/components/common/Select.vue'
+import UserP0Settings from './UserP0Settings.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
@@ -1311,6 +1313,8 @@ const configForm = reactive({
   retry_count: 2,
   sample_rate: 100,
   all_groups: true,
+  p0_enabled: false,
+  p0_ids: '',
   group_ids: [] as number[],
   excluded_accounts: [] as ContentModerationExcludedAccount[],
   record_non_hits: false,
@@ -1853,6 +1857,8 @@ function applyConfig(config: ContentModerationConfig) {
   configForm.retry_count = config.retry_count ?? 2
   configForm.sample_rate = config.sample_rate ?? 100
   configForm.all_groups = config.all_groups
+  configForm.p0_enabled = config.p0_enabled ?? false
+  configForm.p0_ids = (config.p0_user_ids ?? []).join(', ')
   configForm.group_ids = Array.isArray(config.group_ids) ? [...config.group_ids] : []
   configForm.excluded_accounts = config.excluded_accounts.map((item) => ({ ...item }))
   configForm.record_non_hits = config.record_non_hits
@@ -1935,7 +1941,17 @@ async function saveConfig() {
       appStore.showError(t('admin.riskControl.modelFilterModelsRequired'))
       return
     }
+    const tokens = configForm.p0_ids.split(/[\s,，]+/).filter(Boolean)
+    const p0IDs = [...new Set(tokens.map(Number))]
+    if ((configForm.p0_enabled && !p0IDs.length) || p0IDs.length > 1000 ||
+        tokens.some(id => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+      activeSettingsTab.value = 'scope'
+      appStore.showError(t('admin.riskControl.p0Invalid'))
+      return
+    }
     const payload: UpdateContentModerationConfig = {
+      p0_enabled: configForm.p0_enabled,
+      p0_user_ids: p0IDs,
       engine: configForm.engine,
       enabled: configForm.enabled,
       mode: configForm.mode,

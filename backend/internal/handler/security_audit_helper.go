@@ -76,6 +76,9 @@ func runSecurityAudit(c *gin.Context, reqLog *zap.Logger, coordinator *securitya
 		}
 	}
 	legacyInput := buildContentModerationInput(c, apiKey, subject, protocol, model, body)
+	if denied := checkUserP0(c, legacy, legacyInput, cacheCompletion); denied != nil {
+		return denied
+	}
 	if strings.TrimSpace(stage) == "subsequent_turn" {
 		legacyInput.AccountID = boundAccountIDFromGinContext(c)
 	}
