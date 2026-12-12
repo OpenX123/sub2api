@@ -92,7 +92,7 @@ var (
 
 func fingerprint(secret []byte, s string) string {
 	mac := hmac.New(sha256.New, secret)
-	mac.Write([]byte(s))
+	_, _ = mac.Write([]byte(s))
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 func p0Extract(in ContentModerationCheckInput, text, ua string, secret []byte) P0Sample {
@@ -116,8 +116,8 @@ func p0Extract(in ContentModerationCheckInput, text, ua string, secret []byte) P
 	sample := P0Sample{APIKeyID: in.APIKeyID, UserID: in.UserID, Model: fingerprint(secret, in.Model), Stream: fingerprint(secret, scope+"/"+in.Model), Automated: strings.Contains(client, "gateway") || strings.Contains(client, "go-http") || strings.Contains(client, "python"), Training: p0Training.MatchString(text), Structured: p0Structured.MatchString(text)}
 	if len(in.Body) > 0 {
 		mac := hmac.New(sha256.New, secret)
-		mac.Write([]byte(in.Endpoint + "\x00" + in.Model + "\x00"))
-		mac.Write(in.Body)
+		_, _ = mac.Write([]byte(in.Endpoint + "\x00" + in.Model + "\x00"))
+		_, _ = mac.Write(in.Body)
 		sample.Body = hex.EncodeToString(mac.Sum(nil)[:16])
 	}
 	if match := p0Task.FindStringSubmatch(text); len(match) > 1 {

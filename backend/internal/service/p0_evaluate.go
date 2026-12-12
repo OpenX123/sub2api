@@ -107,12 +107,18 @@ func notifyP0(e P0Event) {
 		msg := fmt.Sprintf("用户 %d  ·  %s  ·  %d 分\n原因 %s  ·  动作 %s", e.UserID, e.Level, e.Score, e.Reason, e.Action)
 		b, _ := json.Marshal(map[string]any{"msg_type": "post", "content": map[string]any{"post": map[string]any{"zh_cn": map[string]any{"title": "Sub2API 风控提醒", "content": [][]map[string]string{{{"tag": "text", "text": msg}}}}}}})
 		client := http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, err := client.Post(url, "application/json", bytes.NewReader(b))
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://open.feishu.cn/open-apis/bot/v2/hook/", bytes.NewReader(b))
+		if err != nil {
+			return
+		}
+		req.URL.Path += strings.TrimPrefix(url, "https://open.feishu.cn/open-apis/bot/v2/hook/")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
 		if err != nil {
 			slog.Warn("p0.feishu_failed")
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		var status struct {
 			Code *int `json:"code"`
 		}

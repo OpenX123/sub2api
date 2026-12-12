@@ -14,7 +14,9 @@ var _ service.P0Store = (*contentModerationHashCache)(nil)
 
 func (c *contentModerationHashCache) P0Secret(ctx context.Context) ([]byte, error) {
 	if secret := c.p0Key.Load(); secret != nil {
-		return secret.([]byte), nil
+		if key, ok := secret.([]byte); ok {
+			return key, nil
+		}
 	}
 	const key = "risk:p0:v1:secret"
 	secret, err := c.rdb.Get(ctx, key).Bytes()

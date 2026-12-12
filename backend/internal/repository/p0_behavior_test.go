@@ -17,7 +17,7 @@ func TestP0Redis(t *testing.T) {
 	server := miniredis.RunT(t)
 	server.SetTime(time.Unix(1800000001, 0))
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { client.Close() })
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	a, b := &contentModerationHashCache{rdb: client}, &contentModerationHashCache{rdb: client}
 	k, err := a.P0Secret(ctx)
 	require.NoError(t, err)
@@ -100,7 +100,7 @@ func TestP0ObservationAndEnforcement(t *testing.T) {
 	ctx := context.Background()
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { client.Close() })
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	store := NewContentModerationHashCache(client)
 	in := service.ContentModerationCheckInput{UserID: 42, APIKeyID: 101, Model: "m", Protocol: service.ContentModerationProtocolAnthropicMessages, Body: []byte(`{"messages":[{"role":"user","content":"generate csam"}]}`)}
 	for _, mode := range []string{"observe", "block"} {
@@ -126,7 +126,7 @@ func TestP0BehaviorAcrossRequests(t *testing.T) {
 	server := miniredis.RunT(t)
 	server.SetTime(time.Unix(1800000001, 0))
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { client.Close() })
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	store := NewContentModerationHashCache(client)
 	svc := service.NewContentModerationService(p0Settings{mode: "block"}, nil, store, nil, nil, nil, nil, nil)
 	t.Cleanup(svc.Stop)
