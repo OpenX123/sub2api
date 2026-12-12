@@ -921,6 +921,11 @@ type GatewayService struct {
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 }
 
+// WriteAnthropicDiagnostics 按响应头配置透传最终上游响应的诊断头。
+func (s *GatewayService) WriteAnthropicDiagnostics(dst, src http.Header) {
+	responseheaders.WriteAnthropicDiagnostics(dst, src, s.responseHeaderFilter)
+}
+
 // NewGatewayService creates a new GatewayService
 func NewGatewayService(
 	accountRepo AccountRepository,

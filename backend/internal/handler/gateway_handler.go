@@ -2174,6 +2174,9 @@ func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotT
 }
 
 func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, platform string, streamStarted bool) {
+	if platform == service.PlatformAnthropic && h.gatewayService != nil && !streamStarted && !c.Writer.Written() {
+		h.gatewayService.WriteAnthropicDiagnostics(c.Writer.Header(), failoverErr.ResponseHeaders)
+	}
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {

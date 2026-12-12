@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFilterHeadersDisabledUsesDefaultAllowlist(t *testing.T) {
@@ -87,4 +88,29 @@ func TestFilterHeadersEnabledUsesAllowlist(t *testing.T) {
 	if filtered.Get("X-Blocked") != "" {
 		t.Fatalf("expected X-Blocked removed, got %q", filtered.Get("X-Blocked"))
 	}
+}
+
+func TestWriteAnthropicDiagnosticsHeaders(t *testing.T) {
+	src := http.Header{
+		"request-id":                             {"req_test"},
+		"Anthropic-Ratelimit-Requests-Remaining": {"9"},
+		"Anthropic-Ratelimit-Custom":             {"a", "b"},
+		"Set-Cookie":                             {"private"},
+		"Anthropic-Organization-Id":              {"private"},
+	}
+	dst := make(http.Header)
+	WriteAnthropicDiagnostics(dst, src, nil)
+	require.Equal(t, http.Header{
+		"Request-Id":                             {"req_test"},
+		"Anthropic-Ratelimit-Requests-Remaining": {"9"},
+		"Anthropic-Ratelimit-Custom":             {"a", "b"},
+	}, dst)
+	filter := CompileHeaderFilter(config.ResponseHeaderConfig{
+		Enabled: true, AdditionalAllowed: []string{"request-id", "anthropic-ratelimit-custom"},
+		ForceRemove: []string{" Request-ID ", "anthropic-ratelimit-requests-remaining"},
+	})
+	dst = make(http.Header)
+	WriteFilteredHeaders(dst, src, filter)
+	WriteAnthropicDiagnostics(dst, src, filter)
+	require.Equal(t, http.Header{"Anthropic-Ratelimit-Custom": {"a", "b"}}, dst)
 }
