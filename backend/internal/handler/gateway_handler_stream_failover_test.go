@@ -120,3 +120,25 @@ func TestStreamWrittenGuard_NoByteWritten_GuardNotTriggered(t *testing.T) {
 	require.False(t, guardTriggered,
 		"未写入任何字节时，守卫条件必须为 false，应允许正常 failover 继续")
 }
+
+func TestAnthropicFinalFailoverHeaders(t *testing.T) {
+	for _, platform := range []string{service.PlatformAnthropic, service.PlatformGemini} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		h := &GatewayHandler{gatewayService: &service.GatewayService{}}
+		err := &service.UpstreamFailoverError{StatusCode: 429, ResponseHeaders: http.Header{
+			"Request-Id": {"req_final"}, "Anthropic-Ratelimit-Requests-Remaining": {"0"}, "Set-Cookie": {"private"},
+		}}
+		h.handleFailoverExhausted(c, err, platform, false)
+		headers := w.Result().Header
+		if platform == service.PlatformAnthropic {
+			require.Equal(t, "req_final", headers.Get("request-id"))
+			require.Equal(t, "0", headers.Get("anthropic-ratelimit-requests-remaining"))
+		} else {
+			require.Empty(t, headers.Get("request-id"))
+			require.Empty(t, headers.Get("anthropic-ratelimit-requests-remaining"))
+		}
+		require.Empty(t, headers.Get("set-cookie"))
+	}
+}
