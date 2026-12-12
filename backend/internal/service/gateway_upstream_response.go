@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -424,9 +425,10 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		}
 	}
 	if shouldDisable {
-		return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body}
+		return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: body, ResponseHeaders: resp.Header}
 	}
 
+	s.writeNativeAnthropicDiagnostics(c, account, resp)
 	MarkResponseCommitted(c)
 
 	// 记录上游错误响应体摘要便于排障（可选：由配置控制；不回显到客户端）
@@ -565,6 +567,7 @@ func (s *GatewayService) handleFailoverSideEffects(ctx context.Context, resp *ht
 // OAuth 403：标记账号异常
 // API Key 未配置错误码：仅返回错误，不标记账号
 func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, requestedModel ...string) (*ForwardResult, error) {
+	s.writeNativeAnthropicDiagnostics(c, account, resp)
 	MarkResponseCommitted(c)
 	// Capture upstream error body before side-effects consume the stream.
 	respBody, _ := s.readUpstreamErrorBody(resp)
@@ -758,21 +761,24 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	// 更新5h窗口状态
 	s.rateLimitService.UpdateSessionWindow(ctx, account, resp.Header)
 
-	if s.responseHeaderFilter != nil {
-		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	}
+	// 首次写出前仍可能切换账号，通用白名单也可能包含诊断头。
+	writeHeaders := sync.OnceFunc(func() {
+		if s.responseHeaderFilter != nil {
+			responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+		}
 
-	// 设置SSE响应头
-	c.Header("Content-Type", "text/event-stream")
-	c.Header("Cache-Control", "no-cache")
-	c.Header("Connection", "keep-alive")
-	c.Header("X-Accel-Buffering", "no")
+		// 设置SSE响应头
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("Cache-Control", "no-cache")
+		c.Header("Connection", "keep-alive")
+		c.Header("X-Accel-Buffering", "no")
 
-	// 透传其他响应头
-	if v := resp.Header.Get("x-request-id"); v != "" {
-		c.Header("x-request-id", v)
-	}
-
+		// 透传其他响应头
+		if v := resp.Header.Get("x-request-id"); v != "" {
+			c.Header("x-request-id", v)
+		}
+		s.writeNativeAnthropicDiagnostics(c, account, resp)
+	})
 	w := c.Writer
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -895,6 +901,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			// json.Marshal 不可能在已知 string-only 输入上失败，保守 fallback
 			body = []byte(fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":%q}}`, reason, message))
 		}
+		writeHeaders()
 		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", body)
 		flusher.Flush()
 	}
@@ -1122,6 +1129,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		if clientDisconnected {
 			return
 		}
+		writeHeaders()
 		if _, werr := io.WriteString(w, reverseToolNamesIfPresentString(c, block)); werr != nil {
 			markDisconnected()
 			return
@@ -1136,6 +1144,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		if clientDisconnected {
 			return
 		}
+		writeHeaders()
 		if _, werr := io.WriteString(w, prefix); werr != nil {
 			markDisconnected()
 			return
@@ -1206,6 +1215,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					return nil, &UpstreamFailoverError{
 						StatusCode:             http.StatusBadGateway,
 						ResponseBody:           body,
+						ResponseHeaders:        resp.Header,
 						RetryableOnSameAccount: true,
 					}
 				}
@@ -1316,6 +1326,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					keepaliveBlock = block
 				}
 			}
+			writeHeaders()
 			if _, werr := fmt.Fprint(w, keepaliveBlock); werr != nil {
 				clientDisconnected = true
 				logger.LegacyPrintf("service.gateway", "Client disconnected during keepalive ping, continuing to drain upstream for billing")
@@ -1593,7 +1604,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	// 更新5h窗口状态
 	s.rateLimitService.UpdateSessionWindow(ctx, account, resp.Header)
 
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, anthropicTooLargeError)
+	body, err := s.readNativeAnthropicResponseBody(c, account, resp)
 	if err != nil {
 		return nil, err
 	}
@@ -1649,6 +1660,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	body = restoreCompositeClientModel(ctx, body)
 
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	s.writeNativeAnthropicDiagnostics(c, account, resp)
 
 	contentType := "application/json"
 	if s.cfg != nil && !s.cfg.Security.ResponseHeaders.Enabled {
@@ -1694,4 +1706,22 @@ func reconcileCachedTokens(usage map[string]any) bool {
 	}
 	usage["cache_read_input_tokens"] = cached
 	return true
+}
+
+func (s *GatewayService) writeNativeAnthropicDiagnostics(c *gin.Context, account *Account, resp *http.Response) {
+	if account != nil && account.Platform == PlatformAnthropic && !account.IsBedrock() {
+		s.WriteAnthropicDiagnostics(c.Writer.Header(), resp.Header)
+	}
+}
+
+// 读取失败时随最终错误返回诊断头。读取成功后仍可能因签名或响应格式重试。
+func (s *GatewayService) readNativeAnthropicResponseBody(c *gin.Context, account *Account, resp *http.Response) ([]byte, error) {
+	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, nil)
+	if err != nil {
+		s.writeNativeAnthropicDiagnostics(c, account, resp)
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			anthropicTooLargeError(c)
+		}
+	}
+	return body, err
 }

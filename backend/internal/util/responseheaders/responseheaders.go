@@ -118,3 +118,21 @@ func WriteFilteredHeaders(dst http.Header, src http.Header, filter *CompiledHead
 		}
 	}
 }
+
+// WriteAnthropicDiagnostics 仅透传 Anthropic 请求追踪和限流头。
+// 覆盖通用白名单可能已写入的同名值，避免重复。
+func WriteAnthropicDiagnostics(dst, src http.Header, filter *CompiledHeaderFilter) {
+	if filter == nil {
+		filter = defaultCompiledHeaderFilter
+	}
+	for key, values := range src {
+		lower := strings.ToLower(key)
+		if lower != "request-id" && !strings.HasPrefix(lower, "anthropic-ratelimit-") {
+			continue
+		}
+		if _, blocked := filter.forceRemove[lower]; blocked {
+			continue
+		}
+		dst[http.CanonicalHeaderKey(key)] = append([]string(nil), values...)
+	}
+}
