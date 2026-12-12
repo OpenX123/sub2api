@@ -140,6 +140,14 @@ func deleteJSONPathBytes(body []byte, path string) ([]byte, bool) {
 	return next, true
 }
 
+// 只匹配原始 system 开头的完整身份句，后续文本和缓存标记随 system 一起保留。
+func startsWithClaudeCodeIdentity(sys gjson.Result) bool {
+	if sys.IsArray() {
+		sys = sys.Get("0.text")
+	}
+	return sys.Type == gjson.String && strings.HasPrefix(sys.Str, claudeCodeSystemPrompt)
+}
+
 // normalizeClaudeOAuthSystemBody 只做 system 文本的规范化，**不动 cache_control**。
 //
 // 这里曾经按 opts 剥离客户端打在 system 上的断点。那个动作是「system 必然被整个
@@ -149,7 +157,7 @@ func deleteJSONPathBytes(body []byte, path string) ([]byte, bool) {
 // 4 块上限属于上游硬约束，由 enforceCacheControlLimit 在各条出口兜底。
 func normalizeClaudeOAuthSystemBody(body []byte) ([]byte, bool) {
 	sys := gjson.GetBytes(body, "system")
-	if !sys.Exists() {
+	if !sys.Exists() || startsWithClaudeCodeIdentity(sys) {
 		return body, false
 	}
 
@@ -931,6 +939,9 @@ func stripClaudeCodeIdentitySentence(text string) string {
 }
 
 func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expansionPrompt string, blocksConfig string) []byte {
+	if startsWithClaudeCodeIdentity(gjson.GetBytes(body, "system")) {
+		return body
+	}
 	system = normalizeSystemParam(system)
 	expansionPrompt = defaultClaudeOAuthExpansionPrompt(expansionPrompt)
 
