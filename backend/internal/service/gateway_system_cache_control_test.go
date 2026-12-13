@@ -66,10 +66,7 @@ func TestNormalizeClaudeOAuthRequestBody_KeepsInjectedSystemBreakpoint(t *testin
 	require.NotEmpty(t, systemPaths, "注入路径自带的稳定锚点不该在 normalize 里掉")
 }
 
-// count_tokens 是五条出口里唯一没有在自己转发路径上调过 enforceCacheControlLimit 的
-// 那条。不再剥离客户端 system 断点之后，客户端自带的断点会和 tools[-1] 上注入的那个
-// 叠加，可以直接顶破 4 块上限——而上游对超限是 400。
-//
+// 计数不再注入断点，仍需处理客户端已超过上限的请求。
 // 用 setup-token 账号构造 mimic 分支：IsOAuth 认它，取 token 只读 credentials，
 // 不碰 DB。UA 非 claude-cli 且无 metadata.user_id，于是 shouldMimicClaudeCode 成立。
 func TestForwardCountTokens_EnforcesCacheControlLimitOnMimicPath(t *testing.T) {
@@ -80,11 +77,10 @@ func TestForwardCountTokens_EnforcesCacheControlLimitOnMimicPath(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens", nil)
 	c.Request.Header.Set("User-Agent", "third-party-client/1.0")
 
-	// 客户端自己打满 4 个断点：system 一个、messages 三个。
-	// 加上 mimic 注入的 tools[-1] 与 system blocks 自带的锚点，必然超过 4。
+	// 客户端传入五个断点，system 和 tools 各一个、messages 三个。
 	body := []byte(`{"model":"claude-sonnet-4-6",` +
 		`"system":[{"type":"text","text":"stable client prefix","cache_control":{"type":"ephemeral","ttl":"5m"}}],` +
-		`"tools":[{"name":"probe","description":"d","input_schema":{"type":"object"}}],` +
+		`"tools":[{"name":"probe","description":"d","cache_control":{"type":"ephemeral"},"input_schema":{"type":"object"}}],` +
 		`"messages":[` +
 		`{"role":"user","content":[{"type":"text","text":"one","cache_control":{"type":"ephemeral"}}]},` +
 		`{"role":"assistant","content":[{"type":"text","text":"two","cache_control":{"type":"ephemeral"}}]},` +

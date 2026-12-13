@@ -21,6 +21,7 @@ func TestRewriteSystemKeepsInstructionsAfterClaudeCodeIdentity(t *testing.T) {
 		system     any
 		wantSecret string
 	}{
+		{"similar prefix", "You are Claude Code, Anthropic's official CLI for ClaudeX BLUE-42", "You are Claude Code, Anthropic's official CLI for ClaudeX BLUE-42"},
 		{"ordinary", "暗号是 BLUE-42", "暗号是 BLUE-42"},
 		{"next line", "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK.\n暗号是 BLUE-42", "暗号是 BLUE-42"},
 		{"separate blocks with client billing block", []any{
@@ -45,20 +46,25 @@ func TestRewriteSystemKeepsInstructionsAfterClaudeCodeIdentity(t *testing.T) {
 	require.Len(t, gjson.GetBytes(out, "messages").Array(), 1)
 }
 
-// count_tokens 必须和 /v1/messages 发出同样的 system/messages，否则两边的 token 数对不上。
-func TestForwardCountTokensMatchesMessagesBodyOnMimicPath(t *testing.T) {
+func TestForwardCountTokensPreservesClientInputOnMimicPath(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const identity = "You are Claude Code, Anthropic's official CLI for Claude."
 	for _, tt := range []struct {
 		name, system string
 	}{
+		{"bare", ""},
+		{"ordinary", `"You are a helpful assistant."`},
+		{"hello", `"` + identity + ` hello"`},
 		{"identity", `"` + identity + `"`},
 		{"string with instructions", `"` + identity + `\n暗号是 BLUE-42"`},
 		{"cached blocks", `[{"type":"text","text":"` + identity + `","cache_control":{"type":"ephemeral"}},{"type":"text","text":"暗号是 BLUE-42"}]`},
 		{"literal OpenCode sentence", `[{"type":"text","text":"` + identity + `"},{"type":"text","text":"You are OpenCode, the best coding agent on the planet."}]`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			reqBody := `{"model":"claude-sonnet-4-6","max_tokens":64,"system":` + tt.system + `,"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}]}`
+			reqBody := `{"model":"claude-sonnet-4-6","max_tokens":64,"top_p":0.5,"messages":[{"role":"user","content":"hi"}]}`
+			if tt.system != "" {
+				reqBody = reqBody[:len(reqBody)-1] + `,"system":` + tt.system + "}"
+			}
 			account := &Account{
 				ID: 402, Name: "mimic-consistency", Platform: PlatformAnthropic, Type: AccountTypeSetupToken,
 				Concurrency: 1, Credentials: map[string]any{"access_token": "tok"}, Status: StatusActive, Schedulable: true,
@@ -69,6 +75,8 @@ func TestForwardCountTokensMatchesMessagesBodyOnMimicPath(t *testing.T) {
 				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 				c.Request = httptest.NewRequest(http.MethodPost, path, nil)
 				c.Request.Header.Set("User-Agent", "curl/8.0")
+				c.Request.Header.Set("anthropic-beta", "custom-beta")
+				c.Request.Header.Add("anthropic-beta", "mcp-client-2026-09-15,mcp-client-2026-09-15")
 				parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(reqBody)), PlatformAnthropic)
 				require.NoError(t, err)
 				upstream := &anthropicHTTPUpstreamRecorder{resp: &http.Response{
@@ -81,6 +89,9 @@ func TestForwardCountTokensMatchesMessagesBodyOnMimicPath(t *testing.T) {
 					rateLimitService: &RateLimitService{}, deferredService: &DeferredService{},
 				}
 				require.NoError(t, call(svc, c, parsed))
+				beta := getHeaderRaw(upstream.lastReq.Header, "anthropic-beta")
+				require.True(t, containsBetaToken(beta, "custom-beta"))
+				require.Equal(t, 1, strings.Count(beta, "mcp-client-2026-09-15"))
 				return upstream.lastBody
 			}
 
@@ -97,10 +108,49 @@ func TestForwardCountTokensMatchesMessagesBodyOnMimicPath(t *testing.T) {
 					return s.ForwardCountTokens(context.Background(), c, account, p)
 				})
 
-			require.Equal(t, gjson.GetBytes(messagesBody, "system").Raw, gjson.GetBytes(countBody, "system").Raw)
-			require.Equal(t, gjson.GetBytes(messagesBody, "messages").Raw, gjson.GetBytes(countBody, "messages").Raw)
-			require.NotContains(t, gjson.GetBytes(countBody, "messages").Raw, "BLUE-42")
-			require.JSONEq(t, tt.system, gjson.GetBytes(countBody, "system").Raw)
+			require.Equal(t, tt.system, gjson.GetBytes(countBody, "system").Raw)
+			require.JSONEq(t, gjson.Get(reqBody, "messages").Raw, gjson.GetBytes(countBody, "messages").Raw)
+			require.False(t, gjson.GetBytes(countBody, "tools").Exists())
+			require.False(t, gjson.GetBytes(messagesBody, "temperature").Exists())
+			require.Equal(t, 0.5, gjson.GetBytes(messagesBody, "top_p").Float())
+			require.True(t, gjson.GetBytes(messagesBody, "system").IsArray())
+			if tt.name == "hello" {
+				require.Equal(t, "[System Instructions]\nhello", gjson.GetBytes(messagesBody, "messages.0.content.0.text").String())
+			}
+			if strings.Contains(tt.system, "BLUE-42") {
+				require.Equal(t, 1, strings.Count(string(messagesBody), "BLUE-42"))
+			}
 		})
+	}
+}
+
+func TestNativeMessagesPreserveSamplingAndSystem(t *testing.T) {
+	for _, params := range []string{"", `,"temperature":0`, `,"top_p":0.5`, `,"top_k":10`, `,"temperature":0.2,"top_p":0.7`} {
+		body := []byte(`{"model":"claude-sonnet-4-6","messages":[],"system":"You are OpenCode, the best coding agent on the planet."` + params + "}")
+		out, _ := normalizeClaudeOAuthRequestBody(body, "claude-sonnet-4-6", claudeOAuthNormalizeOptions{nativeMessages: true})
+		for _, key := range []string{"temperature", "top_p", "top_k", "system"} {
+			require.Equal(t, gjson.GetBytes(body, key).Raw, gjson.GetBytes(out, key).Raw, "%s %s", params, key)
+		}
+	}
+}
+
+func TestMCPBetaForwardingStreamAndNonStream(t *testing.T) {
+	const beta = "mcp-client-2026-09-15"
+	for _, stream := range []bool{false, true} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		c.Request.Header.Set("anthropic-beta", beta+",filtered-beta")
+		c.Set(betaPolicyFilterSetKey, map[string]struct{}{"filtered-beta": {}})
+		account := &Account{ID: 402, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+		body := []byte(`{"model":"claude-sonnet-4-6","max_tokens":8,"mcp_servers":[{"type":"url","url":"https://example.com/mcp","name":"demo"}],"messages":[{"role":"user","content":"hi"}]}`)
+		svc := &GatewayService{cfg: &config.Config{}}
+		req, _, err := svc.buildUpstreamRequest(context.Background(), c, account, body, "tok", "oauth", "claude-sonnet-4-6", stream, true)
+		require.NoError(t, err)
+		header := getHeaderRaw(req.Header, "anthropic-beta")
+		require.True(t, containsBetaToken(header, beta))
+		require.False(t, containsBetaToken(header, "filtered-beta"))
+		sent, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.JSONEq(t, gjson.GetBytes(body, "mcp_servers").Raw, gjson.GetBytes(sent, "mcp_servers").Raw)
 	}
 }

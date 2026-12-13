@@ -177,26 +177,25 @@ func TestComputeFinalAnthropicBeta_OAuthMimic_Haiku_IncludesFullClaudeCodeBetas(
 	}
 }
 
-func TestComputeFinalAnthropicBeta_OAuthMimic_IgnoresClientBeta(t *testing.T) {
-	// mimic 路径下原代码白名单透传被跳过，client beta 应被忽略
+func TestComputeFinalAnthropicBeta_OAuthMimic_PreservesClientBeta(t *testing.T) {
 	s := newTestGatewayServiceForBeta(false)
 	hdr := http.Header{}
 	hdr.Set("anthropic-beta", "custom-experimental-beta")
 	final, ok := s.computeFinalAnthropicBeta("oauth", true, "claude-sonnet-4-6", hdr, []byte(`{}`), nil)
 	require.True(t, ok)
-	require.False(t, strings.Contains(final, "custom-experimental-beta"),
-		"mimic 路径必须忽略客户端 anthropic-beta header")
+	require.True(t, containsBetaToken(final, "custom-experimental-beta"),
+		"mimic 路径必须保留客户端 anthropic-beta header")
 	require.True(t, anthropicBetaTokensContains(final, claude.BetaMidConversationOutputConfig),
 		"mimic 必须注入 mid-conversation output_config 控制所需的 beta")
 
-	// 显式 dropSet 仍能移除 mimic 注入的该 beta，且不会因此放行客户端未知 beta。
+	// 显式 dropSet 仍能移除 mimic 注入的该 beta，保留其他客户端 beta。
 	dropped, ok := s.computeFinalAnthropicBeta("oauth", true, "claude-sonnet-4-6", hdr, []byte(`{}`),
 		map[string]struct{}{claude.BetaMidConversationOutputConfig: {}})
 	require.True(t, ok)
 	require.False(t, anthropicBetaTokensContains(dropped, claude.BetaMidConversationOutputConfig),
 		"显式 dropSet 必须能移除新增的 mimic beta")
-	require.False(t, strings.Contains(dropped, "custom-experimental-beta"),
-		"dropSet 存在时 mimic 路径仍必须忽略客户端 anthropic-beta header")
+	require.True(t, containsBetaToken(dropped, "custom-experimental-beta"),
+		"dropSet 存在时 mimic 路径仍必须保留客户端 anthropic-beta header")
 }
 
 func TestComputeFinalAnthropicBeta_OAuthTransparent_NonHaiku_PreservesClientContextManagement(t *testing.T) {
@@ -263,10 +262,7 @@ func TestComputeFinalCountTokensAnthropicBeta_OAuthMimic_AlwaysIncludesContextMa
 		"count_tokens 路径必须含 token-counting beta")
 }
 
-// 重构等价性回归：
-// 原 main buildCountTokensRequest 在 count_tokens mimic 分支上不跳过白名单透传
-// （与 messages mimic 不同），incomingBeta 取自客户端透传。重构后必须从 clientHeaders
-// 拿同一个值并 merge，否则会丢失客户端 beta。
+// 计数和生成均保留客户端 beta，计数额外补齐 token-counting。
 func TestComputeFinalCountTokensAnthropicBeta_OAuthMimic_PreservesClientBeta(t *testing.T) {
 	s := newTestGatewayServiceForBeta(false)
 	hdr := http.Header{}
@@ -274,27 +270,13 @@ func TestComputeFinalCountTokensAnthropicBeta_OAuthMimic_PreservesClientBeta(t *
 	final, ok := s.computeFinalCountTokensAnthropicBeta("oauth", true, "claude-haiku-4-5", hdr, []byte(`{}`), nil)
 	require.True(t, ok)
 	require.True(t, anthropicBetaTokensContains(final, "custom-experimental-beta"),
-		"count_tokens mimic 不同于 messages mimic：原代码会保留客户端透传的 beta")
+		"count_tokens 必须保留客户端透传的 beta")
 	require.True(t, anthropicBetaTokensContains(final, "context-1m-2025-08-07"),
 		"客户端透传的其他 beta token 同样需要保留")
 	require.True(t, anthropicBetaTokensContains(final, claude.BetaContextManagement),
 		"同时 FullClaudeCodeMimicryBetas 不打折扣")
 	require.True(t, anthropicBetaTokensContains(final, claude.BetaTokenCounting),
 		"同时补齐 token-counting beta")
-}
-
-// messages mimic 路径反向验证：原代码会跳过白名单透传，
-// 客户端 beta 不会进入 mimic 计算。重构后 messages computeFinalAnthropicBeta
-// mimic 分支依然不该使用 clientBeta。
-func TestComputeFinalAnthropicBeta_OAuthMimic_IgnoresClientBetaExplicit(t *testing.T) {
-	s := newTestGatewayServiceForBeta(false)
-	hdr := http.Header{}
-	hdr.Set("anthropic-beta", "custom-experimental-beta")
-	final, ok := s.computeFinalAnthropicBeta("oauth", true, "claude-sonnet-4-6", hdr, []byte(`{}`), nil)
-	require.True(t, ok)
-	require.False(t, anthropicBetaTokensContains(final, "custom-experimental-beta"),
-		"messages mimic 原代码跳过白名单透传 → 客户端 beta 不进入计算。"+
-			"与 count_tokens mimic 是不同的设计，不能合并为同一函数。")
 }
 
 func TestComputeFinalCountTokensAnthropicBeta_OAuthTransparent_NoClientBetaInjectsDefault(t *testing.T) {

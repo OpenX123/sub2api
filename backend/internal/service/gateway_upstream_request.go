@@ -139,8 +139,7 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 	// === 计算最终 anthropic-beta header（先于 body sanitize 与 CCH 签名）===
 	//
 	// 顺序约束：
-	//   1) 算 finalBeta（纯函数，不依赖 req.Header；mimicry 路径仅保留明确支持的
-	//      客户端兼容性 beta，其余使用固定列表）
+	//   1) 合并客户端和认证所需的 beta，再应用过滤策略。
 	//   2) 按 finalBeta 做能力维度 body sanitize（如 context-management beta 缺失 →
 	//      strip body.context_management，与 Bedrock 路径对称）
 	//   3) CCH 签名（必须使用 strip 后的 body，否则 hash 与最终 body 不一致 →
@@ -583,6 +582,14 @@ func mergeAnthropicBetaDropping(required []string, incoming string, drop map[str
 	return strings.Join(out, ",")
 }
 
+// 同一 beta 列表可能拆成多行，策略检查和出站合并必须使用相同的值。
+func clientAnthropicBeta(headers http.Header) string {
+	if values := headers["anthropic-beta"]; len(values) > 0 {
+		return strings.Join(values, ",")
+	}
+	return strings.Join(headers.Values("anthropic-beta"), ",")
+}
+
 // computeFinalAnthropicBeta 计算发往上游的最终 anthropic-beta header 值。
 //
 // 设计动机：将原本在 buildUpstreamRequest 内联在一起、依赖 req.Header 的
@@ -610,27 +617,11 @@ func (s *GatewayService) computeFinalAnthropicBeta(
 	effectiveDropSet map[string]struct{},
 ) (beta string, shouldSet bool) {
 	defer func() { beta = filterSonnet55ToolsetBeta(beta, body, modelID) }()
-	clientBeta := ""
-	if clientHeaders != nil {
-		clientBeta = getHeaderRaw(clientHeaders, "anthropic-beta")
-	}
+	clientBeta := clientAnthropicBeta(clientHeaders)
 
 	if tokenType == "oauth" {
 		if mimicClaudeCode {
-			// Preserve explicitly requested compatibility tokens so the forwarded
-			// body and headers agree. Unknown betas remain excluded; policy drops
-			// still take precedence. Missing companion tokens are not inferred.
-			var incomingBetas []string
-			for _, token := range []string{
-				claude.BetaStructuredOutputs,
-				claude.BetaMidConversationToolChanges,
-				claude.BetaInlineTools,
-			} {
-				if containsBetaToken(clientBeta, token) {
-					incomingBetas = append(incomingBetas, token)
-				}
-			}
-			return mergeAnthropicBetaDropping(claude.FullClaudeCodeMimicryBetas(), strings.Join(incomingBetas, ","), effectiveDropSet), true
+			return mergeAnthropicBetaDropping(claude.FullClaudeCodeMimicryBetas(), clientBeta, effectiveDropSet), true
 		}
 		// 真 Claude Code 客户端透传路径
 		return stripBetaTokensWithSet(s.getBetaHeader(modelID, clientBeta), effectiveDropSet), true
@@ -655,7 +646,7 @@ func (s *GatewayService) computeFinalAnthropicBeta(
 // 两条特殊规则：
 //
 //   - OAuth mimic：requiredBetas 为 FullClaudeCodeMimicryBetas + BetaTokenCounting；
-//     count_tokens 另外保留客户端 beta，而 messages mimic 仅保留明确支持的兼容性 token。
+//     与 messages 一样保留客户端 beta。
 //   - OAuth 透传 + 客户端未传 anthropic-beta：补齐 CountTokensBetaHeader
 //   - OAuth 透传 + 客户端传了：补齐 BetaTokenCounting（如果未含）
 //
@@ -669,10 +660,7 @@ func (s *GatewayService) computeFinalCountTokensAnthropicBeta(
 	effectiveDropSet map[string]struct{},
 ) (beta string, shouldSet bool) {
 	defer func() { beta = filterSonnet55ToolsetBeta(beta, body, modelID) }()
-	clientBeta := ""
-	if clientHeaders != nil {
-		clientBeta = getHeaderRaw(clientHeaders, "anthropic-beta")
-	}
+	clientBeta := clientAnthropicBeta(clientHeaders)
 
 	if tokenType == "oauth" {
 		if mimicClaudeCode {

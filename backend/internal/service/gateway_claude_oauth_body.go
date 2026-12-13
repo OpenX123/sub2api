@@ -42,6 +42,7 @@ func (s *GatewayService) replaceModelInBody(body []byte, newModel string) []byte
 }
 
 type claudeOAuthNormalizeOptions struct {
+	nativeMessages bool
 	injectMetadata bool
 	metadataUserID string
 }
@@ -140,14 +141,6 @@ func deleteJSONPathBytes(body []byte, path string) ([]byte, bool) {
 	return next, true
 }
 
-// 只匹配原始 system 开头的完整身份句，后续文本和缓存标记随 system 一起保留。
-func startsWithClaudeCodeIdentity(sys gjson.Result) bool {
-	if sys.IsArray() {
-		sys = sys.Get("0.text")
-	}
-	return sys.Type == gjson.String && strings.HasPrefix(sys.Str, claudeCodeSystemPrompt)
-}
-
 // normalizeClaudeOAuthSystemBody 只做 system 文本的规范化，**不动 cache_control**。
 //
 // 这里曾经按 opts 剥离客户端打在 system 上的断点。那个动作是「system 必然被整个
@@ -157,7 +150,7 @@ func startsWithClaudeCodeIdentity(sys gjson.Result) bool {
 // 4 块上限属于上游硬约束，由 enforceCacheControlLimit 在各条出口兜底。
 func normalizeClaudeOAuthSystemBody(body []byte) ([]byte, bool) {
 	sys := gjson.GetBytes(body, "system")
-	if !sys.Exists() || startsWithClaudeCodeIdentity(sys) {
+	if !sys.Exists() {
 		return body, false
 	}
 
@@ -236,9 +229,11 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 	out := body
 	modified := false
 
-	if next, changed := normalizeClaudeOAuthSystemBody(out); changed {
-		out = next
-		modified = true
+	if !opts.nativeMessages {
+		if next, changed := normalizeClaudeOAuthSystemBody(out); changed {
+			out = next
+			modified = true
+		}
 	}
 
 	rawModel := gjson.GetBytes(out, "model")
@@ -268,17 +263,20 @@ func normalizeClaudeOAuthRequestBody(body []byte, modelID string, opts claudeOAu
 		}
 	}
 
-	// temperature：真实 Claude Code CLI 总是发送 temperature（默认 1，客户端可覆盖）。
-	// 之前的实现直接 delete 会导致 payload 缺字段，与真实 CLI 字节级不一致。
-	// 策略：客户端传了什么就透传；没传则补默认 1。
-	// 例外：采样锁定的模型（sonnet-5-5/haiku-5-5）上 temperature+top_p 共存即 400，
-	// 客户端只传 top_p 时不得再补 temperature，否则网关自己制造 400（issue #7919）。
-	samplingLocked := claude.IsSonnet55(modelID) || claude.IsHaiku55(modelID)
-	if !gjson.GetBytes(out, "temperature").Exists() && !claude.IsOpus55(modelID) && !claude.IsFable52(modelID) && !claude.IsMythos52(modelID) &&
-		(!samplingLocked || !gjson.GetBytes(out, "top_p").Exists()) {
-		if next, ok := setJSONValueBytes(out, "temperature", 1); ok {
-			out = next
-			modified = true
+	// 原生 Messages 只转发客户端显式指定的采样参数。以下默认值仅用于协议转换。
+	if !opts.nativeMessages {
+		// temperature：真实 Claude Code CLI 总是发送 temperature（默认 1，客户端可覆盖）。
+		// 之前的实现直接 delete 会导致 payload 缺字段，与真实 CLI 字节级不一致。
+		// 策略：客户端传了什么就透传；没传则补默认 1。
+		// 例外：采样锁定的模型（sonnet-5-5/haiku-5-5）上 temperature+top_p 共存即 400，
+		// 客户端只传 top_p 时不得再补 temperature，否则网关自己制造 400（issue #7919）。
+		samplingLocked := claude.IsSonnet55(modelID) || claude.IsHaiku55(modelID)
+		if !gjson.GetBytes(out, "temperature").Exists() && !claude.IsOpus55(modelID) && !claude.IsFable52(modelID) && !claude.IsMythos52(modelID) &&
+			(!samplingLocked || !gjson.GetBytes(out, "top_p").Exists()) {
+			if next, ok := setJSONValueBytes(out, "temperature", 1); ok {
+				out = next
+				modified = true
+			}
 		}
 	}
 
@@ -920,28 +918,18 @@ func extractSystemTextAndCacheControl(system any) (string, any) {
 	}
 }
 
-// stripClaudeCodeIdentitySentence 去掉开头的 Claude Code 身份句（到第一个句号或换行为止），
-// 返回剩余内容；不以身份句开头时原样返回。
+// 只去重完整的已知身份句，不能按第一个句号截断相似开头的用户指令。
 func stripClaudeCodeIdentitySentence(text string) string {
 	text = strings.TrimSpace(text)
-	for _, prefix := range claudeCodePromptPrefixes {
-		if !strings.HasPrefix(text, prefix) {
-			continue
+	for _, sentence := range []string{claudeCodeSystemPrompt, "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."} {
+		if rest, ok := strings.CutPrefix(text, sentence); ok {
+			return strings.TrimSpace(rest)
 		}
-		rest := text[len(prefix):]
-		end := strings.IndexAny(rest, ".\n")
-		if end < 0 {
-			return ""
-		}
-		return strings.TrimSpace(rest[end+1:])
 	}
 	return text
 }
 
 func rewriteSystemForNonClaudeCodeWithPromptBlocks(body []byte, system any, expansionPrompt string, blocksConfig string) []byte {
-	if startsWithClaudeCodeIdentity(gjson.GetBytes(body, "system")) {
-		return body
-	}
 	system = normalizeSystemParam(system)
 	expansionPrompt = defaultClaudeOAuthExpansionPrompt(expansionPrompt)
 
@@ -1421,8 +1409,6 @@ func (s *GatewayService) normalizeClientDatelineIfEnabled(ctx context.Context, a
 	return next, true
 }
 
-// rewriteClaudeOAuthSystemIfEnabled 是 /v1/messages 与 count_tokens 共用的 system 改写，
-// 两边必须注入完全相同的内容，count_tokens 才能等于 messages 的输入用量。
 func (s *GatewayService) rewriteClaudeOAuthSystemIfEnabled(ctx context.Context, parsed *ParsedRequest, body []byte) []byte {
 	enabled, systemPrompt, systemPromptBlocks := s.claudeOAuthSystemPromptInjectionSettings(ctx)
 	if !enabled {

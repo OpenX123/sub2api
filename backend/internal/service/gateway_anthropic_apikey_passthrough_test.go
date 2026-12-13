@@ -912,7 +912,7 @@ func TestGatewayService_AnthropicOAuthMimic_RewritesSystemWithBillingBlock(t *te
 			for _, beta := range claude.FullClaudeCodeMimicryBetas() {
 				require.Truef(t, anthropicBetaTokensContains(finalBeta, beta), "missing mimic beta %s", beta)
 			}
-			require.False(t, anthropicBetaTokensContains(finalBeta, "client-only-beta"))
+			require.True(t, anthropicBetaTokensContains(finalBeta, "client-only-beta"))
 			for key, value := range claude.DefaultHeaders() {
 				require.Equal(t, value, getHeaderRaw(upstream.lastReq.Header, key), "mimic fingerprint header %s", key)
 			}
