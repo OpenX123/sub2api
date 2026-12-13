@@ -81,7 +81,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return err
 	}
 
-	// 判定与 system 改写都必须和 /v1/messages 一致，否则 count_tokens 与 messages usage 对不上。
+	// 计数只复用 OAuth 请求头和认证，不注入生成提示词或改写工具名。
 	isClaudeCodeCT := IsClaudeCodeClient(ctx) || isClaudeCodeClient(c.GetHeader("User-Agent"), parsed.MetadataUserID)
 	if !isClaudeCodeCT && parsed.MetadataUserID != "" {
 		isClaudeCodeCT = systemHasBillingAttributionBlock(body)
@@ -89,31 +89,6 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	shouldMimicClaudeCode := account.IsOAuth() && !isClaudeCodeCT
 
 	if shouldMimicClaudeCode {
-		if err := replaceBody(s.rewriteClaudeOAuthSystemIfEnabled(ctx, parsed, body)); err != nil {
-			return err
-		}
-		var normalizedBody []byte
-		normalizedBody, reqModel = normalizeClaudeOAuthRequestBody(body, reqModel, claudeOAuthNormalizeOptions{})
-		if err := replaceBody(normalizedBody); err != nil {
-			return err
-		}
-
-		if err := replaceBody(s.rewriteMessageCacheControlIfEnabled(ctx, body)); err != nil {
-			return err
-		}
-		if rw := buildToolNameRewriteFromBody(body); rw != nil {
-			if err := replaceBody(applyToolNameRewriteToBody(body, rw)); err != nil {
-				return err
-			}
-		} else {
-			if err := replaceBody(applyToolsLastCacheBreakpoint(body)); err != nil {
-				return err
-			}
-		}
-
-		// 4 块上限的兜底：其余四条出口都在自己的转发路径上调过一次，只有这里没有。
-		// 不再剥离客户端 system 断点之后，「客户端 system + 客户端 messages +
-		// 上面刚注入的 tools[-1]」可以直接顶到 5 块，而上游对超限是 400。
 		if err := replaceBody(enforceCacheControlLimit(body)); err != nil {
 			return err
 		}
@@ -666,8 +641,7 @@ func sanitizeCountTokensRequestBody(body []byte) []byte {
 		"stop_sequences",
 		"stop",
 		// Anthropic's /v1/messages/count_tokens accepts request-input fields only.
-		// max_tokens is a generation parameter; OAuth mimicry may inject it to
-		// resemble Claude Code messages requests, so it must never reach this endpoint.
+		// max_tokens is a generation parameter.
 		"max_tokens",
 	} {
 		if gjson.GetBytes(out, path).Exists() {

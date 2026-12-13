@@ -52,8 +52,8 @@ func TestBuildUpstreamRequestToolChangeBetas(t *testing.T) {
 			header := getHeaderRaw(req.Header, "anthropic-beta")
 			require.Equal(t, tc.wantMid, containsBetaToken(header, mid))
 			require.Equal(t, tc.wantInline, containsBetaToken(header, inline))
-			require.False(t, containsBetaToken(header, "unrelated-beta"))
-			require.False(t, containsBetaToken(header, inline+"-other"))
+			require.True(t, containsBetaToken(header, "unrelated-beta"))
+			require.Equal(t, containsBetaToken(tc.header, inline+"-other"), containsBetaToken(header, inline+"-other"))
 			require.True(t, containsBetaToken(header, "oauth-2025-04-20"))
 			if tc.wantInline {
 				require.Equal(t, 1, strings.Count(header, inline))

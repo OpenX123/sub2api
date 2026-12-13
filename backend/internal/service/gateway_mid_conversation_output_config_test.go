@@ -27,7 +27,7 @@ import (
 //	{"role":"system","content":[],"output_config":{"effort":"high"}}
 //
 // 的空控制消息，并在 anthropic-beta 中请求
-// mid-conversation-output-config-2026-07-01。OAuth mimic 会用
+// mid-conversation-output-config-2026-07-01。旧版 OAuth mimic 会用
 // FullClaudeCodeMimicryBetas 覆盖客户端 beta；若该 beta 不在固定列表内，
 // body 消息级 output_config 与最终 header 不再对称 → 上游 400：
 //
@@ -213,7 +213,7 @@ func TestForward_PerTurnControlMessageOutputConfig(t *testing.T) {
 				require.NotNil(t, upstream.lastReq)
 
 				beta := getHeaderRaw(upstream.lastReq.Header, "anthropic-beta")
-				require.Equal(t, withBeta && mode != "oauth_mimic", anthropicBetaTokensContains(beta, perTurnBeta))
+				require.Equal(t, withBeta, anthropicBetaTokensContains(beta, perTurnBeta))
 				wantControl := withBeta || mode == "oauth_mimic"
 				messages := gjson.GetBytes(upstream.lastBody, "messages").Array()
 				if wantControl {
