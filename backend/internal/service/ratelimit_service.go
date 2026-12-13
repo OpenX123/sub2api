@@ -340,6 +340,9 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	// 池模式默认不标记本地账号状态；但管理员显式配置的临时不可调度规则优先。
 	// 401 只在非凭据级且命中显式模型级规则时由规则处理，其余保留池模式现有的认证处理。
 	if account.IsPoolMode() && !customErrorCodesEnabled {
+		if account.Platform == PlatformAnthropic && IsAnthropicLongContextCreditsError(statusCode, responseBody) {
+			return false
+		}
 		if tempUnschedRulesApply(account, statusCode, responseBody, tempUnschedulableModel(ctx, nil)) &&
 			s.tryTempUnschedulable(ctx, account, statusCode, responseBody) {
 			return true
@@ -384,7 +387,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		if s.persistAnthropicExhaustedWindowLimit(ctx, account, headers) {
 			return false
 		}
-		if fableCreditsRequired || fableLimited {
+		if fableCreditsRequired || fableLimited || IsAnthropicLongContextCreditsError(statusCode, responseBody) {
 			return false
 		}
 	}
@@ -1242,8 +1245,15 @@ func (s *RateLimitService) handleCustomErrorCode(ctx context.Context, account *A
 	slog.Warn("account_disabled_custom_error", "account_id", account.ID, "status_code", statusCode, "error", errorMsg)
 }
 
-// handle429 处理429限流错误
-// 解析响应头获取重置时间，标记账号为限流状态
+// IsAnthropicLongContextCreditsError 只识别上游明确报告的长上下文额度错误。
+func IsAnthropicLongContextCreditsError(status int, body []byte) bool {
+	if status != http.StatusTooManyRequests {
+		return false
+	}
+	msg := strings.TrimSpace(extractUpstreamErrorMessage(body))
+	return strings.EqualFold(strings.TrimSuffix(msg, "."), "Usage credits are required for long context requests")
+}
+
 func (s *RateLimitService) handle429(ctx context.Context, account *Account, headers http.Header, responseBody []byte) {
 	// OpenAI OAuth stays on the same account for the gateway's bounded retry
 	// window. Persisting a rate-limit reset on the first 429 would make the next
@@ -1298,23 +1308,18 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 	}
 
 	// 2. Anthropic 平台：尝试解析 per-window 头（5h / 7d），选择实际触发的窗口
-	if result := calculateAnthropic429ResetTime(headers); result != nil {
+	now := time.Now()
+	if result := calculateAnthropic429ResetTime(headers, now); result != nil {
 		s.notifyAccountSchedulingBlocked(account, result.resetAt, "429")
 		if err := s.accountRepo.SetRateLimited(ctx, account.ID, result.resetAt); err != nil {
 			slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
 			return
 		}
 
-		// 更新 session window：优先使用 5h-reset 头精确计算，否则从 resetAt 反推
-		windowEnd := result.resetAt
-		if result.fiveHourReset != nil {
-			windowEnd = *result.fiveHourReset
+		// 周窗口不能用于反推 5h 窗口。
+		if result.fiveHourReset != nil && result.resetAt.Equal(*result.fiveHourReset) {
+			s.recordRejectedSession(ctx, account.ID, *result.fiveHourReset)
 		}
-		windowStart := windowEnd.Add(-5 * time.Hour)
-		if err := s.accountRepo.UpdateSessionWindow(ctx, account.ID, &windowStart, &windowEnd, "rejected"); err != nil {
-			slog.Warn("rate_limit_update_session_window_failed", "account_id", account.ID, "error", err)
-		}
-
 		slog.Info("anthropic_account_rate_limited", "account_id", account.ID, "reset_at", result.resetAt, "reset_in", time.Until(result.resetAt).Truncate(time.Second))
 		return
 	}
@@ -1369,16 +1374,11 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		return
 	}
 
-	// 解析Unix时间戳
-	ts, err := strconv.ParseInt(resetTimestamp, 10, 64)
-	if err != nil {
-		slog.Warn("rate_limit_reset_parse_failed", "reset_timestamp", resetTimestamp, "error", err)
-		s.apply429FallbackRateLimit(ctx, account, "reset_parse_failed")
+	resetAt, ok := parseAnthropicAggregateReset(headers, now)
+	if !ok {
+		s.apply429FallbackRateLimit(ctx, account, "reset_out_of_range")
 		return
 	}
-
-	resetAt := time.Unix(ts, 0)
-
 	// 标记限流状态
 	s.notifyAccountSchedulingBlocked(account, resetAt, "429")
 	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
@@ -1386,14 +1386,17 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 		return
 	}
 
-	// 根据重置时间反推5h窗口
-	windowEnd := resetAt
-	windowStart := resetAt.Add(-5 * time.Hour)
-	if err := s.accountRepo.UpdateSessionWindow(ctx, account.ID, &windowStart, &windowEnd, "rejected"); err != nil {
-		slog.Warn("rate_limit_update_session_window_failed", "account_id", account.ID, "error", err)
+	if !resetAt.After(now.Add(6 * time.Hour)) {
+		s.recordRejectedSession(ctx, account.ID, resetAt)
 	}
-
 	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", resetAt)
+}
+
+func (s *RateLimitService) recordRejectedSession(ctx context.Context, id int64, end time.Time) {
+	start := end.Add(-5 * time.Hour)
+	if err := s.accountRepo.UpdateSessionWindow(ctx, id, &start, &end, "rejected"); err != nil {
+		slog.Warn("rate_limit_update_session_window_failed", "account_id", id, "error", err)
+	}
 }
 
 func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {
@@ -1496,7 +1499,7 @@ func selectAnthropicExhaustedWindow(headers http.Header, now time.Time) *anthrop
 	reset7d, ok7dReset := parseAnthropicWindowReset(headers, "7d", now)
 
 	exceeded5h := isAnthropic5hRejected(headers) || isAnthropicWindowExceeded(headers, "5h")
-	exceeded7d := isAnthropicWindowExceeded(headers, "7d")
+	exceeded7d := isAnthropicWindowRejected(headers, "7d") || isAnthropicWindowExceeded(headers, "7d")
 
 	if exceeded7d && ok7dReset {
 		return &anthropicWindowLimit{
@@ -1770,7 +1773,7 @@ func (s *RateLimitService) persistAnthropicFableWindowLimit(ctx context.Context,
 //
 // Returns nil when the per-window headers are absent (caller should fall back to
 // the aggregated anthropic-ratelimit-unified-reset header).
-func calculateAnthropic429ResetTime(headers http.Header) *anthropic429Result {
+func calculateAnthropic429ResetTime(headers http.Header, now time.Time) *anthropic429Result {
 	reset5hStr := headers.Get("anthropic-ratelimit-unified-5h-reset")
 	reset7dStr := headers.Get("anthropic-ratelimit-unified-7d-reset")
 
@@ -1779,17 +1782,15 @@ func calculateAnthropic429ResetTime(headers http.Header) *anthropic429Result {
 	}
 
 	var reset5h, reset7d *time.Time
-	if ts, err := strconv.ParseInt(reset5hStr, 10, 64); err == nil {
-		t := time.Unix(ts, 0)
+	if t, ok := parseAnthropicWindowReset(headers, "5h", now); ok {
 		reset5h = &t
 	}
-	if ts, err := strconv.ParseInt(reset7dStr, 10, 64); err == nil {
-		t := time.Unix(ts, 0)
+	if t, ok := parseAnthropicWindowReset(headers, "7d", now); ok {
 		reset7d = &t
 	}
 
-	is5hExceeded := isAnthropicWindowExceeded(headers, "5h")
-	is7dExceeded := isAnthropicWindowExceeded(headers, "7d")
+	is5hExceeded := isAnthropic5hRejected(headers) || isAnthropicWindowExceeded(headers, "5h")
+	is7dExceeded := isAnthropicWindowRejected(headers, "7d") || isAnthropicWindowExceeded(headers, "7d")
 
 	slog.Info("anthropic_429_window_analysis",
 		"is_5h_exceeded", is5hExceeded,

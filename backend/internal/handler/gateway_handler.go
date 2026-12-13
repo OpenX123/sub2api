@@ -696,6 +696,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 	}()
 
+	var busy accountSlotRetry
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
 		var lastPolicyFailure compositePoolAttemptPolicyFailure
@@ -727,10 +728,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					selectCtx = maskedCtx
 				}
 			}
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionKey, schedReqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(selectCtx, schedAPIKey.GroupID, sessionKey, schedReqModel, busy.exclusions(fs.FailedAccountIDs), parsedReq.MetadataUserID, subject.UserID)
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
+					return
+				}
+				if busy.cause != nil {
+					h.handleConcurrencyError(c, busy.cause, "account", streamStarted)
 					return
 				}
 				if len(fs.FailedAccountIDs) == 0 {
@@ -909,45 +914,24 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
 					return
 				}
-				accountWaitCounted := false
-				canWait, err := h.concurrencyHelper.IncrementAccountWaitCount(c.Request.Context(), account.ID, selection.WaitPlan.MaxWaiting)
+				accountReleaseFunc, err = h.acquireMessageAccountSlot(c, selection, reqStream, &streamStarted, busy.cause != nil)
 				if err != nil {
-					reqLog.Warn("gateway.account_wait_counter_increment_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-				} else if !canWait {
-					reqLog.Info("gateway.account_wait_queue_full",
-						zap.Int64("account_id", account.ID),
-						zap.Int("max_waiting", selection.WaitPlan.MaxWaiting),
-					)
-					h.handleStreamingAwareErrorWithCode(c, http.StatusTooManyRequests, "rate_limit_error", gatewayQueueFullCode, "Too many pending requests, please retry later", streamStarted)
-					return
-				}
-				if err == nil && canWait {
-					accountWaitCounted = true
-				}
-				releaseWait := func() {
-					if accountWaitCounted {
-						h.concurrencyHelper.DecrementAccountWaitCount(c.Request.Context(), account.ID)
-						accountWaitCounted = false
+					if account.ID != sessionBoundAccountID {
+						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 					}
-				}
-
-				accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
-					c,
-					account.ID,
-					selection.WaitPlan.MaxConcurrency,
-					selection.WaitPlan.Timeout,
-					reqStream,
-					&streamStarted,
-				)
-				if err != nil {
+					if busy.exclude(c.Request.Context(), account, err, hasBoundSession || isPoolRequest || streamStarted || c.Writer.Written()) {
+						reqLog.Info("gateway.account_slot_reselect", zap.Int64("account_id", account.ID), zap.Int("excluded", len(busy.ids)))
+						continue
+					}
 					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-					releaseWait()
+					if busy.cause != nil && isAccountCapacityError(err) {
+						err = busy.cause
+					}
 					h.handleConcurrencyError(c, err, "account", streamStarted)
 					return
 				}
-				// Slot acquired: no longer waiting in queue.
-				releaseWait()
 			}
+			busy.cause = nil
 			// 终检与准入后绑定使用选号结果携带的门（见 responses 同名注释）。
 			admissionCtx := service.ContextWithSelectionProfitGate(c.Request.Context(), selection)
 			latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
@@ -2213,6 +2197,10 @@ func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *se
 	upstreamMsg := service.ExtractUpstreamErrorMessage(responseBody)
 	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
 
+	if platform == service.PlatformAnthropic && service.IsAnthropicLongContextCreditsError(statusCode, responseBody) {
+		h.handleStreamingAwareError(c, statusCode, "rate_limit_error", upstreamMsg, streamStarted)
+		return
+	}
 	// 使用默认的错误映射
 	status, errType, errMsg := h.mapUpstreamError(statusCode)
 	h.handleStreamingAwareError(c, status, errType, errMsg, streamStarted)

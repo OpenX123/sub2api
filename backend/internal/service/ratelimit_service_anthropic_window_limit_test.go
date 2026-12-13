@@ -303,3 +303,71 @@ func TestHandleUpstreamError_Anthropic429Without7dOiKeepsLegacyBehavior(t *testi
 	require.Equal(t, reset5h, repo.lastRateLimitReset, "legacy path picks the sooner reset")
 	require.Equal(t, 1, repo.sessionWindowCalls)
 }
+
+func TestAnthropic429ScopeAndReset(t *testing.T) {
+	for _, tt := range []struct {
+		name, window       string
+		delay              time.Duration
+		credits, exhausted bool
+		writes, sessions   int
+	}{
+		{"long context month", "", 18 * 24 * time.Hour, true, false, 0, 0},
+		{"long context near month", "", 3 * 24 * time.Hour, true, false, 0, 0},
+		{"real exhaustion wins", "5h", 2 * time.Hour, true, true, 1, 0},
+		{"monthly", "", 18 * 24 * time.Hour, false, false, 1, 0},
+		{"past", "", -time.Hour, false, false, 1, 0},
+		{"weekly aggregate", "", 7 * 24 * time.Hour, false, false, 1, 0},
+		{"weekly only", "7d", 7 * 24 * time.Hour, false, false, 1, 0},
+		{"weekly near", "7d", time.Hour, false, false, 1, 0},
+		{"invalid week", "7d", 12 * 24 * time.Hour, false, false, 1, 0},
+		{"invalid session", "5h", 24 * time.Hour, false, false, 1, 0},
+		{"normal session", "5h", time.Hour, false, false, 1, 1},
+		{"normal aggregate", "", time.Hour, false, false, 1, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := &anthropicWindowLimitRepo{}
+			svc := NewRateLimitService(repo, nil, nil, nil, nil)
+			h := http.Header{}
+			key := "anthropic-ratelimit-unified-"
+			if tt.window != "" {
+				key += tt.window + "-"
+			}
+			now := time.Now()
+			reset := now.Add(tt.delay).Truncate(time.Second)
+			h.Set(key+"reset", strconv.FormatInt(reset.Unix(), 10))
+			if tt.exhausted {
+				h.Set(key+"utilization", "1")
+			}
+			var body []byte
+			if tt.credits {
+				body = []byte(`{"error":{"message":"Usage credits are required for long context requests."}}`)
+			}
+			svc.HandleUpstreamError(context.Background(), &Account{ID: 160, Platform: PlatformAnthropic, Type: AccountTypeSetupToken}, 429, h, body)
+			require.Equal(t, tt.writes, repo.rateLimitCalls)
+			require.Equal(t, tt.sessions, repo.sessionWindowCalls)
+			require.Zero(t, repo.tempUnschedCalls)
+			if tt.writes > 0 {
+				if tt.delay < 0 || tt.delay > 8*24*time.Hour || (tt.window == "5h" && tt.delay > 6*time.Hour) {
+					require.WithinDuration(t, now.Add(defaultRateLimit429CooldownSeconds*time.Second), repo.lastRateLimitReset, 2*time.Second)
+				} else {
+					require.Equal(t, reset, repo.lastRateLimitReset)
+				}
+			}
+		})
+	}
+}
+
+func TestAnthropicMonthlyResetFallbackDisabled(t *testing.T) {
+	repo := &anthropicWindowLimitRepo{}
+	settings := newMockSettingRepo()
+	settings.data[SettingKeyRateLimit429CooldownSettings] = `{"enabled":false,"cooldown_seconds":60}`
+	svc := NewRateLimitService(repo, nil, nil, nil, nil)
+	svc.SetSettingService(NewSettingService(settings, nil))
+	for _, v := range []string{"bad", strconv.FormatInt(time.Now().Add(18*24*time.Hour).Unix(), 10)} {
+		headers := http.Header{}
+		headers.Set("anthropic-ratelimit-unified-reset", v)
+		svc.handle429(context.Background(), &Account{ID: 160, Platform: PlatformAnthropic}, headers, nil)
+	}
+	require.Zero(t, repo.rateLimitCalls)
+	require.Zero(t, repo.sessionWindowCalls)
+}
