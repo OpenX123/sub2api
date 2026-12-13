@@ -584,10 +584,16 @@ func mergeAnthropicBetaDropping(required []string, incoming string, drop map[str
 
 // 同一 beta 列表可能拆成多行，策略检查和出站合并必须使用相同的值。
 func clientAnthropicBeta(headers http.Header) string {
-	if values := headers["anthropic-beta"]; len(values) > 0 {
+	if values := headers.Values("Anthropic-Beta"); len(values) > 0 {
 		return strings.Join(values, ",")
 	}
-	return strings.Join(headers.Values("anthropic-beta"), ",")
+	// 内部构造的请求可能保留原始 wire 大小写。
+	for key, values := range headers {
+		if strings.EqualFold(key, "Anthropic-Beta") {
+			return strings.Join(values, ",")
+		}
+	}
+	return ""
 }
 
 // computeFinalAnthropicBeta 计算发往上游的最终 anthropic-beta header 值。

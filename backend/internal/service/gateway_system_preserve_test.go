@@ -134,6 +134,14 @@ func TestNativeMessagesPreserveSamplingAndSystem(t *testing.T) {
 	}
 }
 
+func TestClientAnthropicBetaHeaderCasing(t *testing.T) {
+	for _, key := range []string{"Anthropic-Beta", "anthropic-beta", "ANTHROPIC-BETA"} {
+		headers := http.Header{key: {"first", "second"}}
+		require.Equal(t, "first,second", clientAnthropicBeta(headers))
+	}
+	require.Empty(t, clientAnthropicBeta(nil))
+}
+
 func TestMCPBetaForwardingStreamAndNonStream(t *testing.T) {
 	const beta = "mcp-client-2026-09-15"
 	for _, stream := range []bool{false, true} {
