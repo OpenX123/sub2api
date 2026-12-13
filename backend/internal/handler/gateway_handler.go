@@ -40,6 +40,7 @@ var gatewayCompatibilityMetricsLogCounter atomic.Uint64
 
 // GatewayHandler handles API gateway requests
 type GatewayHandler struct {
+	probeGuard                *probeGuard
 	gatewayService            *service.GatewayService
 	openAIGatewayService      *service.OpenAIGatewayService
 	geminiCompatService       *service.GeminiMessagesCompatService
@@ -103,6 +104,7 @@ func NewGatewayHandler(
 	}
 
 	return &GatewayHandler{
+		probeGuard:                configuredProbeGuard(),
 		gatewayService:            gatewayService,
 		openAIGatewayService:      openAIGatewayService,
 		geminiCompatService:       geminiCompatService,
@@ -696,6 +698,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		}
 	}()
 
+	var probe *probeCall
+	if !isPoolRequest && platform == service.PlatformAnthropic && !streamStarted {
+		probe = h.probeGuard.candidate(c, apiKey, body, sessionKey, channelMapping, reqStream, false, reqLog)
+		if !probe.admit(c, reqLog) {
+			return
+		}
+		defer probe.finish()
+	}
 	var busy accountSlotRetry
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
@@ -903,7 +913,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			// 3. 获取账号并发槽位
 			accountReleaseFunc := selection.ReleaseFunc
-			if !selection.Acquired {
+			if !selection.Acquired && (probe == nil || probe.reply == nil) {
 				if selection.WaitPlan == nil {
 					markOpsRoutingCapacityLimited(c)
 					reqLog.Warn("gateway.select_account_no_slot_no_wait_plan",
@@ -914,18 +924,21 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
 					return
 				}
-				accountReleaseFunc, err = h.acquireMessageAccountSlot(c, selection, reqStream, &streamStarted, busy.cause != nil)
+				accountReleaseFunc, err = h.acquireMessageAccountSlot(c, selection, reqStream, &streamStarted, busy.cause != nil || probe != nil)
 				if err != nil {
 					if account.ID != sessionBoundAccountID {
 						h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
 					}
-					if busy.exclude(c.Request.Context(), account, err, hasBoundSession || isPoolRequest || streamStarted || c.Writer.Written()) {
+					if busy.exclude(c.Request.Context(), account, err, probe != nil || hasBoundSession || isPoolRequest || streamStarted || c.Writer.Written()) {
 						reqLog.Info("gateway.account_slot_reselect", zap.Int64("account_id", account.ID), zap.Int("excluded", len(busy.ids)))
 						continue
 					}
 					reqLog.Warn("gateway.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 					if busy.cause != nil && isAccountCapacityError(err) {
 						err = busy.cause
+					}
+					if probe != nil && !streamStarted {
+						c.Header("Retry-After", "1")
 					}
 					h.handleConcurrencyError(c, err, "account", streamStarted)
 					return
@@ -953,6 +966,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			account = latest
 			selection.Account = latest
+			if probe.replay(c, account, reqLog) {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				return
+			}
+
 			// 记录本请求注册过会话槽的账号（profit 准入后账号已定）
 			sessionSlotAccounts[account.ID] = account
 			// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已
@@ -1093,7 +1113,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				result = adaptOpenAIForwardResultToForwardResult(openAIResult)
 				err = delegateErr
 			} else {
+				probe.start(c)
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
+				probe.complete(c, account, err == nil && result != nil && !result.ClientDisconnect)
 			}
 
 			// 兜底释放串行锁（正常情况已通过回调提前释放）
@@ -1210,7 +1232,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						zap.Any("fallback_group_id", fallbackGroupID),
 						zap.Bool("fallback_used", fallbackUsed),
 					)
-					if !fallbackUsed && fallbackGroupID != nil && *fallbackGroupID > 0 {
+					if probe == nil && !fallbackUsed && fallbackGroupID != nil && *fallbackGroupID > 0 {
 						fallbackGroup, err := h.gatewayService.ResolveGroupByID(c.Request.Context(), *fallbackGroupID)
 						if err != nil {
 							reqLog.Warn("gateway.resolve_fallback_group_failed", zap.Int64("fallback_group_id", *fallbackGroupID), zap.Error(err))
@@ -1262,6 +1284,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
 					if c.Writer.Size() != writerSizeBeforeForward {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
+						return
+					}
+					if probe != nil {
+						h.handleFailoverExhausted(c, failoverErr, account.Platform, streamStarted)
 						return
 					}
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)

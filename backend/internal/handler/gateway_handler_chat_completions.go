@@ -206,6 +206,14 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 	if isPoolRequest {
 		poolPromptCacheKey = h.openAIGatewayService.ExtractSessionID(c, body)
 	}
+	var probe *probeCall
+	if !isPoolRequest && groupPlatform == service.PlatformAnthropic && !streamStarted {
+		probe = h.probeGuard.candidate(c, apiKey, body, selectionSessionHash, channelMapping, reqStream, true, reqLog)
+		if !probe.admit(c, reqLog) {
+			return
+		}
+		defer probe.finish()
+	}
 	// 3. Account selection + failover loop
 	fs := NewFailoverState(h.maxAccountSwitches, false)
 	if groupPlatform == service.PlatformGemini {
@@ -346,22 +354,29 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 
 		// 4. Acquire account concurrency slot
 		accountReleaseFunc := selection.ReleaseFunc
-		if !selection.Acquired {
+		if !selection.Acquired && (probe == nil || probe.reply == nil) {
 			if selection.WaitPlan == nil {
 				markOpsRoutingCapacityLimited(c)
 				h.chatCompletionsErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
 				return
 			}
-			accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
-				c,
-				account.ID,
-				selection.WaitPlan.MaxConcurrency,
-				selection.WaitPlan.Timeout,
-				reqStream,
-				&streamStarted,
-			)
+			if probe != nil {
+				accountReleaseFunc, err = h.acquireMessageAccountSlot(c, selection, reqStream, &streamStarted, true)
+			} else {
+				accountReleaseFunc, err = h.concurrencyHelper.AcquireAccountSlotWithWaitTimeout(
+					c,
+					account.ID,
+					selection.WaitPlan.MaxConcurrency,
+					selection.WaitPlan.Timeout,
+					reqStream,
+					&streamStarted,
+				)
+			}
 			if err != nil {
 				reqLog.Warn("gateway.cc.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				if probe != nil && !streamStarted {
+					c.Header("Retry-After", "1")
+				}
 				h.handleConcurrencyError(c, err, "account", streamStarted)
 				return
 			}
@@ -383,6 +398,13 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		account = latest
 		selection.Account = latest
+		if probe.replay(c, account, reqLog) {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			return
+		}
+
 		if selection.ProfitGateActive() {
 			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.cc.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
@@ -475,7 +497,9 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			result = adaptOpenAIForwardResultToForwardResult(openAIResult)
 			err = delegateErr
 		} else {
+			probe.start(c)
 			result, err = h.gatewayService.ForwardAsChatCompletions(attemptCtx, c, account, forwardBody, parsedReq)
+			probe.complete(c, account, err == nil && result != nil && !result.ClientDisconnect)
 		}
 
 		if accountReleaseFunc != nil {
@@ -553,6 +577,10 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			if errors.As(err, &failoverErr) {
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
+					return
+				}
+				if probe != nil {
+					h.handleCCFailoverExhausted(c, failoverErr, streamStarted)
 					return
 				}
 				action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
