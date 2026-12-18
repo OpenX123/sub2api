@@ -387,7 +387,36 @@ export async function getP0History(userID: number): Promise<P0Event[]> {
   return data
 }
 
+export type ProbeMode = 'off' | 'observe' | 'cache'
+export interface ProbeScope {
+  user_id: number
+  key_id: number
+  group_id: number
+}
+export interface ProbePolicy {
+  mode: ProbeMode
+  seconds: number
+}
+export interface ProbeStatus extends ProbeScope, ProbePolicy {
+  model: string
+  ready: boolean
+  candidates: number
+  hits: number
+  verified: number
+  last_verified: number
+}
+export async function getPeriodicProbe(): Promise<ProbeStatus | null> {
+  const { data } = await apiClient.get<ProbeStatus | { configured: false }>('/admin/risk-control/periodic-probe')
+  return 'configured' in data ? null : data
+}
+export async function updatePeriodicProbe(input: ProbeScope & (ProbePolicy | { clear: true })): Promise<ProbeStatus> {
+  const { data } = await apiClient.put<ProbeStatus>('/admin/risk-control/periodic-probe', input)
+  return data
+}
+
 export const riskControlAPI = {
+  getPeriodicProbe,
+  updatePeriodicProbe,
   getP0History,
   getConfig,
   updateConfig,

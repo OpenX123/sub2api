@@ -1,5 +1,7 @@
 # Anthropic 探测请求防护
 
+单用户 Haiku 定时探测使用独立的[周期探测缓存](periodic-probe.md)。下文的 Go 客户端规则与它分别配置。
+
 通过服务进程的环境变量 `SUB2API_PROBE_GUARD` 配置，未配置时关闭。修改后需要重启应用。以下为单实例 Docker Compose 示例，用户和 Key 均为示例数字 ID，不要填写密钥内容。
 
 ```yaml

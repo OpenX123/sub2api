@@ -246,6 +246,15 @@ export default {
     },
 
     riskControl: {
+      probe: {
+        title: '周期探测缓存', scope: '用户 #{user} · 密钥 #{key} · 分组 #{group}',
+        hint: '仅复用已确认的周期探测。普通对话照常转发，命中时不重复计费。统计从本次服务启动开始。',
+        ready: '有可用缓存', empty: '暂无缓存', candidates: '候选请求', verified: '真实验证通过',
+        hits: '缓存命中', last: '最近验证通过', mode: '处理方式', ttl: '有效期（秒）',
+        cache: '复用真实响应', observe: '仅观察', off: '关闭', clear: '清除缓存',
+        saved: '已保存，重新识别探测周期', cleared: '已清除缓存和周期记录',
+        error: '无法更新探测缓存，请重试', loadError: '无法读取探测缓存状态', refresh: '刷新统计', save: '保存设置'
+      },
       engine: '审计引擎',
       activeEngine: '当前生效引擎：{engine}',
       engineUnavailable: '当前引擎没有可用 Key，API 审计不可用；失败请求按现有策略放行。',

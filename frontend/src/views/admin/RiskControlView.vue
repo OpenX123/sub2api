@@ -60,6 +60,8 @@
           </div>
         </div>
 
+        <PeriodicProbeCard />
+
         <div
           v-if="showPreBlockRuntimeCard"
           data-test="pre-block-runtime-cards"
@@ -1195,6 +1197,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import Select from '@/components/common/Select.vue'
 import UserP0Settings from './UserP0Settings.vue'
+import PeriodicProbeCard from './PeriodicProbeCard.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'

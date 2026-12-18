@@ -41,6 +41,7 @@ var gatewayCompatibilityMetricsLogCounter atomic.Uint64
 // GatewayHandler handles API gateway requests
 type GatewayHandler struct {
 	probeGuard                *probeGuard
+	periodicProbe             *periodicProbe
 	gatewayService            *service.GatewayService
 	openAIGatewayService      *service.OpenAIGatewayService
 	geminiCompatService       *service.GeminiMessagesCompatService
@@ -105,6 +106,7 @@ func NewGatewayHandler(
 
 	return &GatewayHandler{
 		probeGuard:                configuredProbeGuard(),
+		periodicProbe:             configuredPeriodicProbe(settingService),
 		gatewayService:            gatewayService,
 		openAIGatewayService:      openAIGatewayService,
 		geminiCompatService:       geminiCompatService,
@@ -699,7 +701,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}()
 
 	var probe *probeCall
+	var periodic *periodicAttempt
 	if !isPoolRequest && platform == service.PlatformAnthropic && !streamStarted {
+		if reqStream && reqModel == periodicModel && h.periodicProbe != nil {
+			periodic = h.periodicProbe.begin(c, apiKey, subject.UserID, body, sessionKey, channelMapping)
+			if periodic != nil {
+				defer periodic.finish()
+			}
+		}
 		probe = h.probeGuard.candidate(c, apiKey, body, sessionKey, channelMapping, reqStream, false, reqLog)
 		if !probe.admit(c, reqLog) {
 			return
@@ -966,6 +975,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			account = latest
 			selection.Account = latest
+			if periodic != nil && !switchedGroup && !fallbackUsed && !streamStarted && periodic.replay(c, h.gatewayService, account, reqLog) {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				if account.ID != sessionBoundAccountID {
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, sessionKey)
+				}
+				return
+			}
 			if probe.replay(c, account, reqLog) {
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -1114,8 +1132,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				err = delegateErr
 			} else {
 				probe.start(c)
+				if periodic != nil && !switchedGroup && !fallbackUsed {
+					periodic.start(c, account)
+				}
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
+				if periodic != nil {
+					periodic.complete(c, account, result, err, reqLog)
+				}
 				probe.complete(c, account, err == nil && result != nil && !result.ClientDisconnect)
+				if err != nil && h.periodicProbe != nil && reqModel == periodicModel && apiKey.GroupID != nil && *apiKey.GroupID == h.periodicProbe.scope.GroupID {
+					h.periodicProbe.invalidate()
+				}
 			}
 
 			// 兜底释放串行锁（正常情况已通过回调提前释放）

@@ -246,6 +246,15 @@ export default {
      },
 
     riskControl: {
+      probe: {
+        title: 'Periodic probe cache', scope: 'User #{user} · Key #{key} · Group #{group}',
+        hint: 'Only confirmed periodic checks reuse responses. Conversations are forwarded normally. Hits are free. Counters start at service startup.',
+        ready: 'Cached', empty: 'No cached response', candidates: 'Candidates', verified: 'Verified live',
+        hits: 'Cache hits', last: 'Last verified', mode: 'Mode', ttl: 'Lifetime (seconds)',
+        cache: 'Reuse verified responses', observe: 'Observe only', off: 'Off', clear: 'Clear cache',
+        saved: 'Saved. Learning the probe interval again.', cleared: 'Cleared cache and interval history',
+        error: 'Could not update the probe cache. Try again.', loadError: 'Could not read probe cache status', refresh: 'Refresh counters', save: 'Save settings'
+      },
       engine: 'Audit engine',
       activeEngine: 'Active engine: {engine}',
       engineUnavailable: 'No usable Key for the active engine. API auditing is unavailable; failed checks fail open under the existing policy.',

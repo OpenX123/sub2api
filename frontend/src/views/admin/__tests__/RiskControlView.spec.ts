@@ -33,6 +33,7 @@ const {
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     riskControl: {
+      getPeriodicProbe: vi.fn().mockResolvedValue(null),
       getP0History: vi.fn().mockResolvedValue([]),
       getConfig,
       updateConfig,
