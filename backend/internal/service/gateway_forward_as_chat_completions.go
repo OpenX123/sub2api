@@ -181,6 +181,9 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
+		if isAnthropicConversationOrgMismatch(account, resp.StatusCode, respBody) {
+			return nil, rejectConversationOrgMismatch(c, account, resp, writeGatewayCCError)
+		}
 		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
 
 		// Apply account policies even for statuses outside the default failover list.
@@ -262,6 +265,12 @@ func (s *GatewayService) ForwardAsChatCompletions(
 				partialUsage = &result.Usage
 			} else if sseErr.ObservedUsage != nil {
 				partialUsage = sseErr.ObservedUsage
+			}
+			if account.IsAnthropic() && isConversationOrgStreamError(sseErr.RawData) {
+				if c.Writer.Size() == writerSizeBeforeStream {
+					return result, rejectConversationOrgMismatch(c, account, resp, writeGatewayCCError)
+				}
+				return result, rejectConversationOrgMismatch(c, account, resp, nil)
 			}
 			if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, []byte(sseErr.RawData), partialUsage) {
 				msg := ""
@@ -412,7 +421,9 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
 		statusCode, errType := http.StatusBadGateway, "server_error"
-		if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage) {
+		if isConversationOrgStreamError(streamStatus.upstreamErrPayload) {
+			statusCode, errType, failure.message = http.StatusForbidden, "permission_error", conversationOrgHint
+		} else if streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, "", http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage) {
 			statusCode, errType = http.StatusBadRequest, "invalid_request_error"
 		}
 		writeGatewayCCError(c, statusCode, errType, failure.message)

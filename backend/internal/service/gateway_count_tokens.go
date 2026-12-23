@@ -234,6 +234,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 
 	// 处理错误响应
 	if resp.StatusCode >= 400 {
+		if isAnthropicConversationOrgMismatch(account, resp.StatusCode, respBody) {
+			return rejectConversationOrgMismatch(c, account, resp, s.countTokensError)
+		}
 		// 标记账号状态（429/529等）；传入实际发往上游的模型，临时不可调度规则才能按模型隔离
 		s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, reqModel)
 
@@ -335,6 +338,9 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 
 	if resp.StatusCode >= 400 {
 		s.writeNativeAnthropicDiagnostics(c, account, resp)
+		if isAnthropicConversationOrgMismatch(account, resp.StatusCode, respBody) {
+			return rejectConversationOrgMismatch(c, account, resp, s.countTokensError)
+		}
 		if s.rateLimitService != nil {
 			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, upstreamModel)
 		}

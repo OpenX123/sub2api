@@ -228,6 +228,10 @@ func finishAnthropicCompatStreamFailure(c *gin.Context, writerSizeBeforeStream i
 		if c.Writer.Size() != writerSizeBeforeStream {
 			writeFailure()
 		}
+		// This request is terminal and cannot be replayed on another account.
+		if sseErr.ObservedUsage != nil && isConversationOrgStreamError(sseErr.RawData) {
+			return result, failure.err
+		}
 		return nil, failure.err
 	}
 	writeFailure()

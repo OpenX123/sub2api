@@ -137,10 +137,11 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 					break
 				}
 
-				respBody, _ := s.readUpstreamErrorBody(resp)
-				_ = resp.Body.Close()
+				respBody, err := s.readRetryOrFailoverBody(c, account, resp)
+				if err != nil {
+					return nil, err
+				}
 				if IsAnthropicLongContextCreditsError(resp.StatusCode, respBody) {
-					resp.Body = io.NopCloser(bytes.NewReader(respBody))
 					break
 				}
 				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -181,9 +182,10 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 
 	if resp.StatusCode >= 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 		if s.shouldFailoverUpstreamError(resp.StatusCode) {
-			respBody, _ := s.readUpstreamErrorBody(resp)
-			_ = resp.Body.Close()
-			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			respBody, err := s.readRetryOrFailoverBody(c, account, resp)
+			if err != nil {
+				return nil, err
+			}
 
 			logger.LegacyPrintf("service.gateway", "[Anthropic Passthrough] Upstream error (retry exhausted, failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 				account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(respBody), 1000))
@@ -218,9 +220,10 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	}
 
 	if resp.StatusCode >= 400 && s.shouldFailoverUpstreamError(resp.StatusCode) {
-		respBody, _ := s.readUpstreamErrorBody(resp)
-		_ = resp.Body.Close()
-		resp.Body = io.NopCloser(bytes.NewReader(respBody))
+		respBody, err := s.readRetryOrFailoverBody(c, account, resp)
+		if err != nil {
+			return nil, err
+		}
 
 		logger.LegacyPrintf("service.gateway", "[Anthropic Passthrough] Upstream error (failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 			account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(respBody), 1000))
@@ -566,15 +569,19 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	}
 
 	// finalizeInBandError 处理当前缓冲的带内 SSE 错误事件：
-	//   - 无论响应是否已提交给客户端，均对账号执行错误策略（含池模式下的临时不可调度规则）；
+	//   - 跨组织续聊只结束当前请求，不执行账号策略，也不等待上游断开；
 	//   - 若响应尚未提交且语义状态码满足 failover 条件，返回 UpstreamFailoverError 供上层切号；
 	//   - 否则将原始错误事件透传刷出给客户端并标记 ResponseCommitted，防止上层再补写通用 502 帧。
-	finalizeInBandError := func(appendBlankLine bool) *UpstreamFailoverError {
+	finalizeInBandError := func(appendBlankLine bool) (*streamingResult, error) {
 		sawInBandError = true
 		rawBody := []byte(strings.TrimSpace(currentEventErrorData))
 		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, rawBody, usage)
-		if !safeguardHit {
-			semanticStatus := anthropicPassthroughStreamErrorStatus(rawBody)
+		semanticStatus := anthropicPassthroughStreamErrorStatus(rawBody)
+		orgMismatch := isAnthropicConversationOrgMismatch(account, semanticStatus, rawBody)
+		if orgMismatch {
+			// Forward the original SSE error below, without punishing the account.
+			s.recordAnthropicPassthroughStreamErrorOps(c, account, resp, semanticStatus, rawBody)
+		} else if !safeguardHit {
 			canFailover := s.shouldFailoverUpstreamError(semanticStatus)
 			allowAccountPolicy := canFailover || semanticStatus == http.StatusPaymentRequired
 			shouldDisable := s.applyAnthropicPassthroughStreamErrorSideEffects(ctx, c, account, semanticStatus, rawBody, model, allowAccountPolicy)
@@ -584,7 +591,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			}
 
 			if isClientUncommitted() && canFailover {
-				return &UpstreamFailoverError{
+				return nil, &UpstreamFailoverError{
 					StatusCode:             semanticStatus,
 					ResponseBody:           rawBody,
 					RetryableOnSameAccount: !shouldDisable && account != nil && account.IsPoolMode() && account.IsPoolModeRetryableStatus(semanticStatus),
@@ -597,7 +604,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		for _, pending := range pendingEventLines {
 			writeLineToClient(pending)
 		}
-		if appendBlankLine && !clientDisconnected {
+		if (appendBlankLine || orgMismatch) && !clientDisconnected {
 			writeLineToClient("")
 			if !clientDisconnected {
 				flusher.Flush()
@@ -608,7 +615,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 		if c != nil && streamCommitted {
 			MarkResponseCommitted(c)
 		}
-		return nil
+		if orgMismatch {
+			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, errors.New(conversationOrgHint)
+		}
+		return nil, nil
 	}
 
 	for {
@@ -619,8 +629,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			}
 			if !ok {
 				if currentEventIsError {
-					if failoverErr := finalizeInBandError(false); failoverErr != nil {
-						return nil, failoverErr
+					if result, err := finalizeInBandError(false); err != nil {
+						return result, err
 					}
 					resetCurrentEvent()
 				} else if len(pendingEventLines) > 0 && (!isClientUncommitted() || (!currentEventIsPing && !sseLinesOnlyComments(pendingEventLines))) {
@@ -671,8 +681,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
 				}
 				if currentEventIsError {
-					if failoverErr := finalizeInBandError(false); failoverErr != nil {
-						return nil, failoverErr
+					if result, err := finalizeInBandError(false); err != nil {
+						return result, err
 					}
 					resetCurrentEvent()
 					if !clientDisconnected && streamCommitted {
@@ -685,8 +695,8 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			line := ev.line
 			if line == "" {
 				if currentEventIsError {
-					if failoverErr := finalizeInBandError(true); failoverErr != nil {
-						return nil, failoverErr
+					if result, err := finalizeInBandError(true); err != nil {
+						return result, err
 					}
 					resetCurrentEvent()
 					continue

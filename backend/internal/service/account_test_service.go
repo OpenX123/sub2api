@@ -699,8 +699,8 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		body, _ := io.ReadAll(resp.Body)
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body))
 
-		// 403 表示账号被上游封禁，标记为 error 状态
-		if resp.StatusCode == http.StatusForbidden {
+		// 跨组织续聊只影响当前会话，其余 403 保留原有账号错误处理。
+		if resp.StatusCode == http.StatusForbidden && !isAnthropicConversationOrgMismatch(account, resp.StatusCode, body) {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 

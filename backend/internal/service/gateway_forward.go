@@ -680,10 +680,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					break
 				}
 
-				respBody, _ := s.readUpstreamErrorBody(resp)
-				_ = resp.Body.Close()
+				respBody, err := s.readRetryOrFailoverBody(c, account, resp)
+				if err != nil {
+					return nil, err
+				}
 				if IsAnthropicLongContextCreditsError(resp.StatusCode, respBody) {
-					resp.Body = io.NopCloser(bytes.NewReader(respBody))
 					break
 				}
 				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -733,9 +734,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// 处理重试耗尽的情况
 	if resp.StatusCode >= 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 		if s.shouldFailoverUpstreamError(resp.StatusCode) {
-			respBody, _ := s.readUpstreamErrorBody(resp)
-			_ = resp.Body.Close()
-			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			respBody, err := s.readRetryOrFailoverBody(c, account, resp)
+			if err != nil {
+				return nil, err
+			}
 
 			// 调试日志：打印重试耗尽后的错误响应
 			logger.LegacyPrintf("service.gateway", "[Forward] Upstream error (retry exhausted, failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
@@ -771,9 +773,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 	// 处理可切换账号的错误
 	if resp.StatusCode >= 400 && s.shouldFailoverUpstreamError(resp.StatusCode) {
-		respBody, _ := s.readUpstreamErrorBody(resp)
-		_ = resp.Body.Close()
-		resp.Body = io.NopCloser(bytes.NewReader(respBody))
+		respBody, err := s.readRetryOrFailoverBody(c, account, resp)
+		if err != nil {
+			return nil, err
+		}
 
 		// 调试日志：打印上游错误响应
 		logger.LegacyPrintf("service.gateway", "[Forward] Upstream error (failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
@@ -880,6 +883,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				var partialUsage *ClaudeUsage
 				if streamResult != nil {
 					partialUsage = streamResult.usage
+				}
+				if account.IsAnthropic() && isConversationOrgStreamError(sseErr.RawData) {
+					orgErr := rejectConversationOrgMismatch(c, account, resp, writeGatewayErrorResponse)
+					return partialStreamUsageResult(c, resp, streamResult, originalModel, mappedModel, startTime, orgErr), orgErr
 				}
 				if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, []byte(sseErr.RawData), partialUsage) {
 					mark := GetOpsCyberPolicy(c)
