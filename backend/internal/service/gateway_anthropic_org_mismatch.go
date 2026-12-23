@@ -12,6 +12,8 @@ import (
 
 const conversationOrgHint = "This conversation can't be continued in this organization. Use the original organization or start a new conversation."
 
+var errConversationOrgMismatch = errors.New("conversation belongs to another organization")
+
 // A conversation is scoped to its original organization. Retrying it on other
 // accounts cannot establish ownership and must not affect their health.
 func isAnthropicConversationOrgMismatch(account *Account, status int, body []byte) bool {
@@ -66,5 +68,5 @@ func rejectConversationOrgMismatch(c *gin.Context, account *Account, resp *http.
 		MarkResponseCommitted(c)
 		writeError(c, http.StatusForbidden, "permission_error", conversationOrgHint)
 	}
-	return errors.New(conversationOrgHint)
+	return errConversationOrgMismatch
 }

@@ -616,7 +616,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			MarkResponseCommitted(c)
 		}
 		if orgMismatch {
-			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, errors.New(conversationOrgHint)
+			return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, errConversationOrgMismatch
 		}
 		return nil, nil
 	}
